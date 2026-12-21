@@ -341,7 +341,7 @@ setup_token_file() {   # where the first admin token goes in unattended mode
 
 # ---- plan and confirmation
 print_plan() {
-    local db_note wiz tok
+    local wiz tok
     say "Lesto $VERSION: $MODE ($ZIP_OS-$ZIP_ARCH)"
     case $MODE in
         fresh)   say "  installed:   nothing: a fresh install" ;;
@@ -635,8 +635,13 @@ os_linux_preflight() {
     fi
     if [ -r "$OS_RELEASE" ]; then
         local id ver pretty tested=0 entry
+        # os-release is read in a subshell, from a path only known at run time ($OS_RELEASE; the tests point it
+        # at a file of their own), so shellcheck has nothing to follow: source=/dev/null says so.
+        # shellcheck source=/dev/null
         id=$( . "$OS_RELEASE" >/dev/null 2>&1; echo "${ID:-}" )
+        # shellcheck source=/dev/null
         ver=$( . "$OS_RELEASE" >/dev/null 2>&1; echo "${VERSION_ID:-}" )
+        # shellcheck source=/dev/null
         pretty=$( . "$OS_RELEASE" >/dev/null 2>&1; echo "${PRETTY_NAME:-$id $ver}" )
         local IFS='|'
         for entry in $TESTED_LINUX; do
@@ -796,7 +801,8 @@ main() {
 
     # -- step 11: finish
     if [ "$MODE" = upgrade ] || [ -d "$OPT_PREV" ]; then rm -rf "$OPT_PREV"; fi
-    local url="http://$(cfg_host):$(cfg_port)/"
+    local url
+    url="http://$(cfg_host):$(cfg_port)/"
     say ""
     case $MODE in
         fresh) say "Lesto $VERSION is installed and running." ;;

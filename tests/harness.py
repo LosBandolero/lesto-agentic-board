@@ -44,6 +44,10 @@ PROD_PORT = 7777
 PROD_DATA = (ROOT / "data").resolve()
 ENV_PREFIXES = ("LESTO_", "BATON_", "TICKETING_")  # the server's settings prefixes, newest first (TKT-99)
 STRIPPED_PREFIXES = ENV_PREFIXES + ("PG",)  # plus libpq's PGHOST, PGUSER, PGPASSWORD, PGSERVICE, ... (A.4)
+# Set by systemd for everything a unit starts, and so inherited by a suite that runs under one (a GitHub Actions
+# runner is a systemd service). The server reads it as "started as a service" and keeps the 60 s back-off
+# (started_from_terminal), so a test server must not inherit it; a test that wants it passes it itself (TKT-277).
+STRIPPED_NAMES = ("INVOCATION_ID",)
 MIRROR_KEYS = tuple(p + "MIRROR_DIR" for p in ENV_PREFIXES)
 # How long Server.start() waits for /api/health, and Server.request() for an answer (TKT-180). A healthy start
 # takes ~0.3 s here, but a CI agent at background QoS (E-cores only, throttled I/O) took over 15 s at times,
@@ -147,8 +151,9 @@ FORBIDDEN = tuple(p for p in (PROD_DATA, ICLOUD, *_configured_mirrors()) if p is
 
 
 def clean_env(**extra):
-    """os.environ without any LESTO_/BATON_/TICKETING_ setting or libpq PG* variable, plus `extra`."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith(STRIPPED_PREFIXES)}
+    """os.environ without any LESTO_/BATON_/TICKETING_ setting, libpq PG* variable or systemd's INVOCATION_ID,
+    plus `extra`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(STRIPPED_PREFIXES) and k not in STRIPPED_NAMES}
     env.update({k: str(v) for k, v in extra.items()})
     return env
 

@@ -173,14 +173,14 @@ postgres_note() {   # prints, never runs
 }
 
 # ---- main
-PURGE=0 YES=0 DRY=0 STAGE2=0 ORIG=""
+PURGE=0 YES=0 DRY=0 STAGE2=0
 while [ $# -gt 0 ]; do
     case $1 in
         --purge) PURGE=1 ;;
         --yes) YES=1 ;;
         --dry-run) DRY=1 ;;
         --help|-h) usage; exit 0 ;;
-        --stage2) STAGE2=1; shift; ORIG=${1:-} ;;   # internal: the re-executed copy (its temp path is $0)
+        --stage2) STAGE2=1 ;;   # internal: the re-executed copy (its temp path is $0)
         *) warn "uninstall.sh: unknown option: $1"; usage >&2; exit 2 ;;
     esac
     shift
@@ -195,7 +195,7 @@ if [ "$STAGE2" = 0 ]; then
     [ "$PURGE" = 1 ] && args+=(--purge)
     [ "$YES" = 1 ] && args+=(--yes)
     [ "$DRY" = 1 ] && args+=(--dry-run)
-    exec bash "$TMP" --stage2 "$0" "${args[@]+"${args[@]}"}"
+    exec bash "$TMP" --stage2 "${args[@]+"${args[@]}"}"
 fi
 trap 'rm -f "$0"' EXIT   # the temp copy
 

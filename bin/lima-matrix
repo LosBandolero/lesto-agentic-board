@@ -136,7 +136,7 @@ parse_results() {   # distro: reads guest output on stdin; takes only lines that
 result_of() { local v="RES_${1}_$2"; echo "${!v:-SKIP}"; }
 
 smoke_one() {   # distro zip -> fills RES_<distro>_<step> variables
-    local d=$1 zip=$2 n log phase out step st rc
+    local d=$1 zip=$2 n log phase cleanup out step st rc
     n=$(inst_of "$d"); log=$OUT/$d.log
     : > "$log"
     for step in $STEPS; do record "$d" "$step" SKIP; done
@@ -156,8 +156,8 @@ smoke_one() {   # distro zip -> fills RES_<distro>_<step> variables
         fi
         # a failed install leaves nothing to check; go straight to the clean-up phases
         if [ "$phase" = install ] && [ "$(result_of "$d" install)" != PASS ]; then
-            for phase in uninstall purge; do
-                out=$(guest "$n" "$phase" 2>&1); printf '== %s (clean-up)\n%s\n' "$phase" "$out" >>"$log"
+            for cleanup in uninstall purge; do
+                out=$(guest "$n" "$cleanup" 2>&1); printf '== %s (clean-up)\n%s\n' "$cleanup" "$out" >>"$log"
             done
             return
         fi

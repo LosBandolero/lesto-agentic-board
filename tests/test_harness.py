@@ -100,6 +100,14 @@ class Isolation(unittest.TestCase):
         self.assertEqual({k for k in env if k.startswith(("LESTO_", "BATON_", "TICKETING_", "PG"))}, {"LESTO_PORT"})
         self.assertIn("PATH", env)
 
+    def test_clean_env_drops_systemd_invocation_id(self):
+        """TKT-277: the suite ran under systemd on the public CI runners, the test servers inherited
+        INVOCATION_ID, took themselves for services and kept the 60 s back-off the terminal tests rule out."""
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "0123456789abcdef"}):
+            self.assertNotIn("INVOCATION_ID", clean_env())
+            self.assertNotIn("INVOCATION_ID", Server(dialect="sqlite", workdir=tmpdir(self)).env())
+            self.assertEqual(clean_env(INVOCATION_ID="mine")["INVOCATION_ID"], "mine")  # a test may still set it
+
     def test_poisoned_parent_env_is_ignored(self):
         """A shell pointing at a real database and data dir: the test server uses only its temp dir."""
         poison_dir = tmpdir(self)
