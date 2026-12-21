@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Stride: a forward-leaning L whose foot has broken free and run ahead</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <g transform="skewX(-14) translate(10 0)"><rect x="12" y="8" width="13" height="48" rx="2" fill="#edece8"/><rect x="30" y="43" width="22" height="13" rx="2" fill="#ffb224"/></g>
+</svg>

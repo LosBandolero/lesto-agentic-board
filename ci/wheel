@@ -1,0 +1,21 @@
+#!/bin/sh
+# The wheel (TKT-149, TKT-217): hatchling from the hash-pinned requirements/build.lock builds the sdist and the
+# wheel, and tests/test_packaging.py installs the wheel into a fresh venv and starts `lesto serve`.
+# It (re)builds ./.venv, so it refuses a checkout with a database.
+set -eu
+cd "$(dirname "$0")/.."
+if [ -e data/lesto.db ]; then
+  echo "ci/wheel: this checkout holds a database (data/lesto.db); run CI steps in a clone or worktree" >&2
+  exit 1
+fi
+PY=$(ci/find-python 3.13)
+bin/setup --python "$PY"
+rm -rf .build-venv dist
+"$PY" -m venv .build-venv
+.build-venv/bin/python -m pip install --require-hashes --no-input --disable-pip-version-check \
+    -r requirements/build.lock
+.build-venv/bin/python -m hatchling build -d dist
+ls -l dist
+# required: the step fails if the wheel install test skips
+LESTO_TEST_BUILD_PYTHON="$PWD/.build-venv/bin/python" \
+    exec bin/test -k test_packaging --require WheelInstall --junit-xml reports/wheel.xml

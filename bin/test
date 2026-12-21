@@ -1,0 +1,11 @@
+#!/bin/sh
+# Run Lesto's test suite (stdlib unittest, throwaway servers on temp dirs + random ports).
+# Must pass before pushing to main. Extra args go to unittest, e.g. bin/test -k mirror
+# Uses the checkout's .venv (bin/setup) when its python runs, else python3. Never installs anything.
+# LESTO_TEST_DATABASE_URL=postgresql://...@127.0.0.1/lesto_test runs it on Postgres too (TKT-123, tests/run.py).
+cd "$(dirname "$0")/.." || exit 1
+PY=python3
+if [ -x .venv/bin/python ] && .venv/bin/python -I -c '' 2>/dev/null; then PY=.venv/bin/python; fi
+"$PY" -I bin/runtime_env.py check --quiet
+[ $? = 78 ] && exit 1
+exec "$PY" -W error::ResourceWarning tests/run.py "$@"

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Lean pills: two capsules mid-handoff, one lifted ahead</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <g transform="rotate(-35 32 32)"><rect x="4" y="30" width="34" height="13" rx="6.5" fill="#edece8"/><rect x="26" y="17" width="34" height="13" rx="6.5" fill="#ffb224"/></g>
+</svg>

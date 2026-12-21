@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Relay arcs: two quarter-rings, one picking up where the other lets go</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M6 40A26 26 0 0 1 32 14" fill="none" stroke="#edece8" stroke-width="11"/><path d="M32 50A26 26 0 0 0 58 24" fill="none" stroke="#ffb224" stroke-width="11"/>
+</svg>

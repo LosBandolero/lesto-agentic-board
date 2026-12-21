@@ -1,0 +1,30 @@
+# The bundled interpreter of the release zips (ADR-0013 section 2, TKT-195): python-build-standalone (PBS),
+# CPython 3.13.x, one archive per target. Real values: copied from the release's own SHA256SUMS
+# (https://github.com/astral-sh/python-build-standalone/releases/download/<release>/SHA256SUMS) and re-checked
+# against downloaded archives on 2026-11-17 (the aarch64-apple-darwin stripped and full archives were hashed
+# locally; the other six are taken from SHA256SUMS and re-verified by every build and by --check-lock).
+#
+# Edit by hand; the maintainers' release build re-verifies every line against the release (its --check-lock)
+#
+# Per target: "stripped" is the archive that goes into the zip (install_only_stripped); "full" is the archive
+# the build takes the licence texts of the statically linked libraries from, because the stripped one carries
+# only CPython's own LICENSE.txt (ADR-0013 section 2). Both are verified by sha256 before anything is extracted.
+# Format: key = <file name> sha256=<64 hex>
+release = 20261110
+python = 3.13.18
+
+[aarch64-apple-darwin]
+stripped = cpython-3.13.18+20261110-aarch64-apple-darwin-install_only_stripped.tar.gz sha256=7a2384641584ab9984221fcb0fc9265df465922af71be71410529e2a9c3f0540
+full = cpython-3.13.18+20261110-aarch64-apple-darwin-pgo+lto-full.tar.zst sha256=11c316dfa24e1184e91de3c1434ed1d3e986c30b2d7a0273257067efe611a677
+
+[x86_64-apple-darwin]
+stripped = cpython-3.13.18+20261110-x86_64-apple-darwin-install_only_stripped.tar.gz sha256=d27d59a722db9f69926eb6d9564071247221f45a04da920ea7f3001c97e32f9b
+full = cpython-3.13.18+20261110-x86_64-apple-darwin-pgo+lto-full.tar.zst sha256=a942bf40b7c1219bd05f57b5d449eff5c79fb5cadb781f3d08a8fa27a170e436
+
+[x86_64-unknown-linux-gnu]
+stripped = cpython-3.13.18+20261110-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz sha256=f2d2199eb25880e07863b391cf7124e7ffa1338b0d65600dfcec117c4223a7fb
+full = cpython-3.13.18+20261110-x86_64-unknown-linux-gnu-pgo+lto-full.tar.zst sha256=dec4f6d23031233beddfe91b99751977ef96e90642109836b1f9ad80b0019a68
+
+[aarch64-unknown-linux-gnu]
+stripped = cpython-3.13.18+20261110-aarch64-unknown-linux-gnu-install_only_stripped.tar.gz sha256=55c00325f7c1fddf325dfc621aabdfbbac4dc54adda224af88ec411dc12db239
+full = cpython-3.13.18+20261110-aarch64-unknown-linux-gnu-pgo+lto-full.tar.zst sha256=160b0ca941266cd8f0e0dda7fd355ce1089df50d15853ea8cd99f4599067db39

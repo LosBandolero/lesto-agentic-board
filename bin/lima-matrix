@@ -1,0 +1,239 @@
+#!/bin/bash
+# bin/lima-matrix: run the Linux installer through a matrix of throwaway Lima VMs (TKT-191, TKT-204, TKT-207).
+#
+#   bin/lima-matrix create  [DISTRO...]              make and start the VMs (first run downloads the images)
+#   bin/lima-matrix list                             the distros, and which VMs exist and in what state
+#   bin/lima-matrix smoke   [--zip FILE] [--keep-running] [DISTRO...]
+#                                                    install, status, port, health, repair (same-version re-run), uninstall, purge; a table
+#   bin/lima-matrix destroy [DISTRO...]              delete the VMs and their disks
+#
+# DISTRO is debian12, ubuntu2404, rocky9 or fedora (all four when none is named). The VMs are arm64 and native;
+# x86_64 guests are emulated and are not covered here. Read docs/runbooks/lima-vm-matrix.md first.
+#
+# Isolation: a dedicated LIMA_HOME (default ~/.lima-lesto-matrix, never ~/.lima), instance names that start with
+# lesto-mx-, templates without any host mount or forwarded port (tests/test_lima_matrix.py), and SSH only. The zip
+# goes in with `limactl copy`. This script never touches data/, the live port, or any cloud-synced folder, and only ever
+# deletes VMs it named itself.
+#
+# Exit codes: 0 all green, 1 a check failed, 2 refused or a usage error (nothing was changed).
+
+export LC_ALL=C
+set -u
+
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+TEMPLATES=$ROOT/packaging/lima
+GUEST_SCRIPT=$TEMPLATES/guest-smoke.sh
+PREFIX=lesto-mx-
+MIN_FREE_GIB=40
+export LIMA_HOME=${LESTO_MATRIX_LIMA_HOME:-$HOME/.lima-lesto-matrix}
+
+DISTROS="debian12 ubuntu2404 rocky9 fedora"
+STEPS="install status port health repair uninstall purge"   # the only step names a RESULT line may set
+template_of() {
+    case $1 in
+        debian12) echo "$TEMPLATES/debian-12.yaml" ;;
+        ubuntu2404) echo "$TEMPLATES/ubuntu-24.04.yaml" ;;
+        rocky9) echo "$TEMPLATES/rocky-9.yaml" ;;
+        fedora) echo "$TEMPLATES/fedora.yaml" ;;
+        *) return 1 ;;
+    esac
+}
+inst_of() { echo "$PREFIX$1"; }
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf '%s\n' "$*" >&2; }
+die()  { local code=$1; shift; warn "lima-matrix: $*"; exit "$code"; }
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+
+# ---- guards
+need_limactl() {
+    command -v limactl >/dev/null 2>&1 || die 2 "limactl is not installed (brew install lima). Nothing was changed."
+}
+
+guard_host() {   # creating or running VMs: this must be the Apple Silicon Mac, with room, and not busy
+    [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] \
+        || die 2 "this matrix is for an Apple Silicon Mac (native arm64 guests); this is $(uname -s) $(uname -m). Nothing was changed."
+    local free_kb free_gib cores load1
+    free_kb=$(df -k "$HOME" | awk 'NR==2 {print $4}')
+    free_gib=$((free_kb / 1048576))
+    if [ "$free_gib" -lt "$MIN_FREE_GIB" ]; then
+        die 2 "only $free_gib GiB free on this disk; the matrix wants $MIN_FREE_GIB GiB free for 4 VMs. Nothing was changed."
+    fi
+    cores=$(sysctl -n hw.ncpu)
+    load1=$(sysctl -n vm.loadavg | awk '{print int($2 + 0.5)}')
+    if [ "$load1" -ge $((cores / 2)) ] && [ "${LESTO_MATRIX_FORCE:-}" != 1 ]; then
+        die 2 "the machine is busy (load $load1 on $cores cores). The live board shares this Mac: wait, or set LESTO_MATRIX_FORCE=1 if you know better. Nothing was changed."
+    fi
+}
+
+pick_distros() {   # validates the names; none given means all
+    local d; PICKED=
+    if [ $# -eq 0 ]; then PICKED=$DISTROS; return 0; fi
+    for d in "$@"; do
+        template_of "$d" >/dev/null || die 2 "unknown distro '$d' (one of: $DISTROS)"
+        PICKED="$PICKED $d"
+    done
+}
+
+state_of() {   # Running / Stopped / Broken / (none)
+    local s
+    s=$(limactl list --format '{{.Status}}' "$(inst_of "$1")" 2>/dev/null | head -n 1)
+    echo "${s:-none}"
+}
+
+# ---- create
+cmd_create() {
+    need_limactl; guard_host; pick_distros "$@"
+    local d t n
+    mkdir -p "$LIMA_HOME" || die 2 "cannot create $LIMA_HOME"
+    for d in $PICKED; do
+        t=$(template_of "$d"); n=$(inst_of "$d")
+        limactl validate "$t" >/dev/null 2>&1 || die 2 "$t does not validate"
+        if [ "$(state_of "$d")" = none ]; then
+            say "creating $n from $(basename "$t")"
+            limactl create --tty=false --name "$n" "$t" || die 1 "limactl create $n failed"
+        fi
+        [ "$(state_of "$d")" = Running ] || { say "starting $n"; limactl start "$n" || die 1 "limactl start $n failed"; }
+    done
+    say "done. Next: bin/lima-matrix smoke --zip releases/<version>/lesto-<version>-linux-arm64.zip"
+}
+
+# ---- list
+cmd_list() {
+    need_limactl
+    printf '%-12s %-28s %s\n' DISTRO INSTANCE STATE
+    local d
+    for d in $DISTROS; do printf '%-12s %-28s %s\n' "$d" "$(inst_of "$d")" "$(state_of "$d")"; done
+    say "LIMA_HOME=$LIMA_HOME"
+}
+
+# ---- smoke
+find_zip() {   # the newest linux-arm64 zip under releases/
+    ls -t "$ROOT"/releases/*/lesto-*-linux-arm64.zip 2>/dev/null | head -n 1
+}
+
+guest() {   # run one phase of the guest script in an instance, as root; its output goes to the log
+    limactl shell "$1" -- sudo bash /tmp/lesto-guest-smoke.sh "$2"
+}
+
+record() {   # distro step status: only a known step and PASS|FAIL|SKIP are taken; nothing from the guest is evaluated
+    local d=$1 step=$2 status=$3 s ok=0
+    for s in $STEPS; do [ "$s" = "$step" ] && ok=1; done
+    [ "$ok" = 1 ] || return 0
+    case $status in PASS|FAIL|SKIP) ;; *) return 0 ;; esac
+    printf -v "RES_${d}_$step" '%s' "$status"
+}
+
+parse_results() {   # distro: reads guest output on stdin; takes only lines that are exactly RESULT <step> <status> [detail]
+    local d=$1 tag step status detail
+    while read -r tag step status detail; do
+        [ "$tag" = RESULT ] || continue
+        record "$d" "$step" "$status"
+    done
+}
+
+result_of() { local v="RES_${1}_$2"; echo "${!v:-SKIP}"; }
+
+smoke_one() {   # distro zip -> fills RES_<distro>_<step> variables
+    local d=$1 zip=$2 n log phase out step st rc
+    n=$(inst_of "$d"); log=$OUT/$d.log
+    : > "$log"
+    for step in $STEPS; do record "$d" "$step" SKIP; done
+    st=$(state_of "$d")
+    if [ "$st" = Stopped ]; then limactl start "$n" >>"$log" 2>&1 || st=broken; st=$(state_of "$d"); fi
+    if [ "$st" != Running ]; then warn "  $d: VM is $st (bin/lima-matrix create $d)"; record "$d" install FAIL; return; fi
+    limactl copy "$zip" "$n:/tmp/lesto-under-test.zip" >>"$log" 2>&1 \
+        && limactl copy "$GUEST_SCRIPT" "$n:/tmp/lesto-guest-smoke.sh" >>"$log" 2>&1 \
+        || { warn "  $d: limactl copy failed, see $log"; record "$d" install FAIL; return; }
+    for phase in unpack install check repair uninstall purge; do
+        out=$(guest "$n" "$phase" 2>&1); rc=$?
+        printf '== %s (exit %s)\n%s\n' "$phase" "$rc" "$out" >>"$log"
+        printf '%s\n' "$out" | parse_results "$d"
+        # no usable unpack: nothing to install, check or remove; stop here instead of falling through
+        if [ "$phase" = unpack ] && [ "$rc" != 0 ]; then
+            warn "  $d: the zip could not be unpacked in the VM (see $log)"; record "$d" install FAIL; return
+        fi
+        # a failed install leaves nothing to check; go straight to the clean-up phases
+        if [ "$phase" = install ] && [ "$(result_of "$d" install)" != PASS ]; then
+            for phase in uninstall purge; do
+                out=$(guest "$n" "$phase" 2>&1); printf '== %s (clean-up)\n%s\n' "$phase" "$out" >>"$log"
+            done
+            return
+        fi
+    done
+}
+
+print_table() {   # distros...
+    local d step v bad=0
+    printf '\n%-12s' DISTRO; for step in $STEPS; do printf ' %-9s' "$step"; done; printf '\n'
+    for d in "$@"; do
+        printf '%-12s' "$d"
+        for step in $STEPS; do
+            v=$(result_of "$d" "$step"); printf ' %-9s' "$v"
+            [ "$v" = PASS ] || bad=1
+        done
+        printf '\n'
+    done
+    return $bad
+}
+
+cmd_smoke() {
+    need_limactl; guard_host
+    local zip="" keep=0 args=()
+    while [ $# -gt 0 ]; do
+        case $1 in
+            --zip) [ $# -ge 2 ] || die 2 "--zip needs a file"; zip=$2; shift ;;
+            --zip=*) zip=${1#*=} ;;
+            --keep-running) keep=1 ;;
+            -*) die 2 "unknown option $1" ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    pick_distros "${args[@]+"${args[@]}"}"
+    [ -n "$zip" ] || zip=$(find_zip)
+    [ -n "$zip" ] && [ -f "$zip" ] || die 2 "no zip: pass --zip FILE (a lesto-<version>-linux-arm64.zip from a release build)"
+    case $(basename "$zip") in
+        lesto-*-linux-arm64.zip) ;;
+        *) die 2 "$(basename "$zip") is not a linux-arm64 zip (the VMs are arm64; x86_64 is not covered here)" ;;
+    esac
+    OUT=$(mktemp -d "${TMPDIR:-/tmp}/lima-matrix.XXXXXX") || die 2 "cannot make a temp folder"
+    say "zip: $zip"; say "logs: $OUT"
+    local d rc=0
+    for d in $PICKED; do
+        say "== $d"
+        smoke_one "$d" "$zip"
+        [ "$keep" = 1 ] || limactl stop "$(inst_of "$d")" >/dev/null 2>&1
+    done
+    print_table $PICKED || rc=1
+    [ "$rc" = 0 ] && say "all green" || say "FAILED: see the logs in $OUT"
+    return $rc
+}
+
+# ---- destroy
+cmd_destroy() {
+    need_limactl; pick_distros "$@"
+    local d n
+    for d in $PICKED; do
+        n=$(inst_of "$d")
+        case $n in "$PREFIX"*) ;; *) die 2 "refusing to delete $n" ;; esac
+        if [ "$(state_of "$d")" = none ]; then say "$n: not there"; continue; fi
+        limactl delete --force "$n" && say "$n: deleted"
+    done
+    rmdir "$LIMA_HOME" 2>/dev/null
+    return 0
+}
+
+main() {
+    local cmd=${1:-help}; [ $# -gt 0 ] && shift
+    case $cmd in
+        create) cmd_create "$@" ;;
+        list) cmd_list ;;
+        smoke) cmd_smoke "$@" ;;
+        destroy) cmd_destroy "$@" ;;
+        help|-h|--help) usage ;;
+        *) warn "lima-matrix: unknown command '$cmd'"; usage >&2; exit 2 ;;
+    esac
+}
+main "$@"

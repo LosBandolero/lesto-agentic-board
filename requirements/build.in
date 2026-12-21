@@ -1,0 +1,14 @@
+# The wheel's build backend (TKT-62, TKT-149): hatchling and its dependencies, for CI's wheel stage only.
+# Never installed into the checkout's .venv and never needed at run time: CI builds a separate venv from
+# build.lock (pip install --require-hashes) and passes its python to the tests as LESTO_TEST_BUILD_PYTHON.
+# pyproject.toml's [build-system] says hatchling>=1.27; the pin below must stay inside that.
+#
+# Licences (all permissive, nothing redistributed): hatchling MIT, packaging Apache-2.0 OR BSD-2-Clause,
+# pathspec MPL-2.0, pluggy MIT, tomlkit MIT, trove-classifiers Apache-2.0, tomli MIT.
+hatchling==1.33.0
+packaging==26.3
+pathspec==1.1.1
+pluggy==1.7.0
+tomlkit==0.15.2
+trove-classifiers==2026.9.21.13
+tomli==2.5.0 ; python_version < "3.11"

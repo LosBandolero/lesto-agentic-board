@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Comet L: the corner of an L leaving a speed trail</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M14 6h12v38h32v12H14z" fill="#edece8"/><g fill="#ffb224"><rect x="2" y="44" width="8" height="4" rx="2"/><rect x="0" y="52" width="10" height="4" rx="2"/></g>
+</svg>

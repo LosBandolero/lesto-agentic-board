@@ -1,0 +1,11 @@
+# Third-party modules the server (server.py and its local modules) imports at module level, one per line.
+#
+# bin/start reads this before starting the server (bin/runtime_env.py check):
+# - empty: the server is stdlib-only and runs on any python3, with or without .venv.
+# - not empty (since TKT-68): the server must run from the checkout's .venv with all of these importable;
+#   otherwise bin/start logs one "run bin/setup" line and exits before the port is bound.
+#
+# Add a module here in the same commit that first imports it.
+# tests/test_runtime_env.py fails while the server imports a third-party module that is not listed.
+sqlalchemy
+alembic

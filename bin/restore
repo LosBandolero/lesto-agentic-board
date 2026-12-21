@@ -1,0 +1,108 @@
+#!/bin/bash
+# Restore the Lesto database from a snapshot, in a checkout (TKT-174).
+#   bin/restore                    -> list the snapshots (local, and the mirror folder's if one is set)
+#   bin/restore <file-or-name>     -> check the snapshot, stop the service, restore it, start the service again
+#
+# The restore itself is `bin/lesto restore` (lesto/storage/restore.py, the same as `lesto restore` in a package):
+# the integrity check through Python's sqlite3, the instance lock, the old database kept in replaced/<ts>/ next to
+# it, the state.json restore marker. It acts on this checkout's instance exactly as the server finds it (LESTO_DB,
+# LESTO_DATA_DIR, data/config.env). This script only stops and starts the service around it:
+#   macOS: launchd, com.lesto.checkout / com.baton.server / com.ticketing.server (Daemon or Agent). Never com.lesto.server:
+#          that label belongs to a packaged install (ADR-0013 §4), which a checkout tool must not stop.
+#   Linux: the systemd user unit lesto-checkout.service or baton.service (bin/install-service), if it is running
+# Only a service that runs this checkout is stopped (TKT-265); another checkout's, or one whose checkout can't be
+# read from its plist or unit file, is left alone and named.
+# If the server still holds the instance lock or its port afterwards (or there was no service to stop), the
+# restore is refused and nothing changes.
+# A service this script stopped is started again after exit 0 (restored) or 2 (refused, nothing changed), and if
+# this script stops before the restore begins. After exit 1 (the swap stopped part-way), a signal or a crash
+# during the restore it is NOT: a half-done swap needs a person, not KeepAlive. The script then prints the start
+# command for when the database has been checked.
+# LESTO_SERVICE_PLATFORM (or BATON_SERVICE_PLATFORM)=linux|darwin overrides `uname -s`, as in bin/install-service.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
+LESTO="$DIR/bin/lesto"
+. "$DIR/bin/service-lib.sh"
+
+if [ $# -eq 0 ]; then exec "$LESTO" restore; fi
+case "$1" in -h|--help) exec "$LESTO" restore --help ;; esac
+if [ $# -ne 1 ]; then echo "usage: bin/restore [<snapshot file or name>]" >&2; exit 2; fi
+
+# 1. The snapshot first: a bad one is refused while the board is still up. The path is the last line of stdout.
+CHECKED="$("$LESTO" restore --check "$1")"
+SNAP="$(printf '%s\n' "$CHECKED" | tail -1)"
+
+STOPPED=""
+start_command() {
+  case "$STOPPED" in
+    systemd:*) echo "systemctl --user start ${STOPPED#systemd:}" ;;
+    system:*)  echo "sudo launchctl bootstrap system /Library/LaunchDaemons/${STOPPED#system:}.plist" ;;
+    gui:*)     echo "launchctl bootstrap gui/$(id -u) $HOME/Library/LaunchAgents/${STOPPED#gui:}.plist" ;;
+    *)         echo "bin/start" ;;
+  esac
+}
+start_again() {
+  case "$STOPPED" in
+    systemd:*) echo "starting ${STOPPED#systemd:}"; systemctl --user start "${STOPPED#systemd:}" ;;
+    system:*)  echo "starting ${STOPPED#system:}"; sudo launchctl bootstrap system "/Library/LaunchDaemons/${STOPPED#system:}.plist" ;;
+    gui:*)     echo "starting ${STOPPED#gui:}"; launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/${STOPPED#gui:}.plist" ;;
+    *)         echo "no service was stopped; start the server yourself (bin/start) when you are ready" ;;
+  esac
+}
+# Interrupted before the restore runs (while stopping): nothing changed, so the service comes back.
+PHASE=stopping
+on_exit() { if [ "$PHASE" = stopping ]; then start_again; fi; }
+trap on_exit EXIT
+
+# 2. Stop the service, remembering how to start it again.
+PLATFORM="${LESTO_SERVICE_PLATFORM:-${BATON_SERVICE_PLATFORM:-$(uname -s)}}"
+not_ours() { echo "note: $1 is not this checkout's service ($DIR); leaving it alone"; }
+case "$PLATFORM" in
+  [Ll]inux)
+    if command -v systemctl >/dev/null 2>&1; then
+      for UNIT in "$UNIT_NEW" "$UNIT_OLD"; do
+        systemctl --user is-active --quiet "$UNIT" || continue
+        if service_is_ours "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT"; then
+          echo "stopping the systemd user unit $UNIT"
+          STOPPED="systemd:$UNIT"
+          systemctl --user stop "$UNIT"
+          break
+        fi
+        not_ours "the systemd user unit $UNIT"
+      done
+    fi ;;
+  [Dd]arwin)
+    for L in "$LABEL_NEW" com.baton.server com.ticketing.server; do
+      F="/Library/LaunchDaemons/$L.plist"
+      if service_is_ours "$F"; then
+        echo "stopping the LaunchDaemon $L"; STOPPED="system:$L"
+        sudo launchctl bootout "system/$L" 2>/dev/null || true
+        break
+      elif [ -f "$F" ]; then
+        not_ours "$F"
+      fi
+      F="$HOME/Library/LaunchAgents/$L.plist"
+      if service_is_ours "$F"; then
+        echo "stopping the LaunchAgent $L"; STOPPED="gui:$L"
+        launchctl bootout "gui/$(id -u)/$L" 2>/dev/null || true
+        break
+      elif [ -f "$F" ]; then
+        not_ours "$F"
+      fi
+    done ;;
+  *) echo "unknown platform '$PLATFORM': not stopping any service" ;;
+esac
+
+# 3. The restore. After a stop it waits up to 60 s for the server to let go of the lock and the port; a server
+#    nobody stopped is refused at once. From here a signal or crash leaves the service stopped (PHASE).
+WAIT=0; [ -n "$STOPPED" ] && WAIT="${LESTO_RESTORE_WAIT:-60}"
+PHASE=restoring
+rc=0
+"$LESTO" restore --wait "$WAIT" "$SNAP" || rc=$?
+PHASE=done
+case "$rc" in
+  0|2) start_again; exit "$rc" ;;
+esac
+echo "The restore stopped part-way (exit $rc). The service was NOT started again: check the database and its" >&2
+echo "replaced/<timestamp>/ folder named above first. Then start it with: $(start_command)" >&2
+exit "$rc"

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Fold: a ribbon turning the corner fast enough to flip over</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M10 4h14v38H10z" fill="#edece8"/><path d="M10 42h14l-14 14z" fill="#8f8d87"/><path d="M24 42h34v14H10z" fill="#ffb224"/>
+</svg>

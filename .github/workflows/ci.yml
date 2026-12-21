@@ -1,0 +1,146 @@
+# Lesto's public CI (TKT-238, ADR-0018). It runs on pushes to `main` and on nothing else: no pull requests, no
+# other branches, no schedule, no manual trigger. Branches and pull requests are tested locally before the merge
+# (CONTRIBUTING.md). tests/test_github_workflow.py pins everything below that must not widen by accident: the
+# trigger, the read-only token, the pinned actions and the repository guard on every job.
+#
+# The guard: this file also exists in the maintainer's private repository, where Foreman is the CI (ADR-0014)
+# and Actions minutes are billed. Every job has `if: github.repository == '<the public repository>'`, so there a
+# push to main only records a skipped run: no runner starts and no minute is used.
+#
+# Jobs, the Linux counterpart of the maintainer's own macOS checks:
+#   dco         ci/dco: the sign-off of every commit since ci/dco-baseline (needs the full history)
+#   typecheck   bin/typecheck with the runner's own Node and npm
+#   test        bin/test on SQLite, Python 3.10 and 3.13; the UI logic tests must run in node, not skip
+#   postgres    the same suite on a PostgreSQL service container, Python 3.10 and 3.13; no Postgres test may skip
+#   wheel       the steps of ci/wheel: build with hatchling, install the wheel in a fresh venv, start `lesto serve`
+#
+# Only actions/checkout and actions/setup-python are used, both pinned to a full commit sha (the tag is in the
+# comment). No secrets, no other actions; the service image is pinned by digest. To bump one: change the sha
+# or digest and its comment in the same commit.
+name: ci
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  dco:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # ci/dco refuses a shallow clone: it checks baseline..HEAD
+          persist-credentials: false
+      - run: ci/dco
+
+  typecheck:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --version && npm --version
+      - run: bin/typecheck
+
+  test:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]   # the oldest version the code supports, and the one the wheel is built with
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+      - run: bin/setup --python "$(command -v python)"
+      - run: .venv/bin/python -c 'import sys; print(sys.version)' && node --version
+      # --require: the run fails if no JavaScript shell ran the UI logic tests
+      - run: bin/test --require test_ui_logic
+
+  # The password below is a throwaway for a database that lives as long as the job; it is not a secret.
+  # --auth-host=scram-sha-256: the image's initdb would otherwise trust 127.0.0.1, and a test that logs in with
+  # a wrong password on purpose would get in. LESTO_TEST_REQUIRE_POSTGRES=1: tests/run.py fails unless the
+  # Postgres tests ran and none was skipped, so the job can't go green on SQLite by mistake.
+  postgres:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.13"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
+        env:
+          POSTGRES_USER: lesto
+          POSTGRES_PASSWORD: ci-throwaway
+          POSTGRES_DB: lesto_test
+          POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -q -h 127.0.0.1 -U lesto -d lesto_test"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 45
+    env:
+      LESTO_TEST_DATABASE_URL: postgresql://lesto:ci-throwaway@127.0.0.1:5432/lesto_test
+      LESTO_TEST_REQUIRE_POSTGRES: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+      - run: bin/setup --postgres --python "$(command -v python)"
+      - run: .venv/bin/python -c 'import psycopg, sys; print(sys.version, "psycopg", psycopg.__version__)' && node --version
+      - run: bin/test --require test_ui_logic
+
+  wheel:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements/*.lock
+      - run: bin/setup --python "$(command -v python)"
+      # ci/wheel's steps; that script finds its Python in macOS install locations, so it can't run here as it is
+      - run: |
+          python -m venv .build-venv
+          .build-venv/bin/python -m pip install --require-hashes --no-input -r requirements/build.lock
+          .build-venv/bin/python -m hatchling build -d dist
+          ls -l dist
+      # --require: the run fails if the wheel install test skips
+      - run: LESTO_TEST_BUILD_PYTHON="$PWD/.build-venv/bin/python" bin/test -k test_packaging --require WheelInstall

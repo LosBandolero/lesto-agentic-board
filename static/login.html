@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Lesto</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Lesto">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#0b0b0c">
+<meta name="color-scheme" content="dark">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="login-page">
+<main class="login" id="login">
+  <h1><img class="logo" src="/static/favicon.svg" width="44" height="44" alt=""><span>Lesto</span></h1>
+  <p class="login-wait" id="loginWait" role="status">Checking who you are…</p>
+
+  <form id="signInForm" method="post" novalidate hidden aria-labelledby="signInTitle">
+    <h2 id="signInTitle">Sign in</h2>
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="60" required>
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+    <div class="err" id="signInErr" role="alert"></div>
+    <button class="primary" type="submit" id="signInBtn">Sign in</button>
+    <p class="login-note">No account, or a forgotten password? Ask an admin of this Lesto: there is no sign-up and no reset by email.</p>
+  </form>
+
+  <form id="changeForm" method="post" novalidate hidden aria-labelledby="changeTitle">
+    <h2 id="changeTitle">Choose your password</h2>
+    <p class="login-note" id="changeWhy">The password you signed in with works once. Choose your own to continue.</p>
+    <input id="changeUser" name="username" type="text" autocomplete="username" readonly hidden>
+    <div id="changeCurrent" hidden>
+      <label for="pwCurrent">One-time password</label>
+      <input id="pwCurrent" name="current" type="password" autocomplete="current-password" maxlength="1024">
+    </div>
+    <label for="pwNew">New password</label>
+    <input id="pwNew" name="next" type="password" autocomplete="new-password" minlength="12" maxlength="1024" required aria-describedby="pwHint">
+    <p class="field-hint" id="pwHint">At least 12 characters. A long phrase is fine; there are no other rules.</p>
+    <label for="pwAgain">New password, again</label>
+    <input id="pwAgain" name="again" type="password" autocomplete="new-password" maxlength="1024" required>
+    <div class="err" id="changeErr" role="alert"></div>
+    <button class="primary" type="submit" id="changeBtn">Save and continue</button>
+    <button type="button" class="ghost" id="changeSignOut">Sign out</button>
+  </form>
+
+  <noscript><p class="err">Signing in needs JavaScript.</p></noscript>
+</main>
+
+<script src="/static/boot.js"></script>
+<script type="module" src="/static/js/login.js"></script>
+</body>
+</html>

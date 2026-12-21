@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Hinge: two quarter-discs touching at one point, turning together</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M32 32V6A26 26 0 0 0 6 32z" fill="#edece8"/><path d="M32 32v26a26 26 0 0 0 26-26z" fill="#ffb224"/>
+</svg>

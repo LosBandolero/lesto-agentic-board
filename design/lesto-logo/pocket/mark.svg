@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lesto">
+  <title>Lesto, Pocket mark</title>
+  <style>.p{fill:#0b0b0c;stroke:#0b0b0c}.a{fill:#e8930c;stroke:#e8930c}@media (prefers-color-scheme:dark){.p{fill:#edece8;stroke:#edece8}.a{fill:#ffb224;stroke:#ffb224}}</style>
+  <path d="M7 7h14v27a8 8 0 0 0 8 8h28v14H29A22 22 0 0 1 7 34z" class="p"/><circle cx="40" cy="24" r="10" class="a"/>
+</svg>

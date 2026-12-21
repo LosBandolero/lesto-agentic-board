@@ -1,0 +1,40 @@
+#!/bin/sh
+# Publish Lesto to your own devices over Tailscale (TKT-8): tailnet-only HTTPS, nothing public.
+# Lesto itself stays bound to 127.0.0.1; `tailscale serve` proxies to it. The serve config is
+# stored by tailscaled, so it comes back on its own after a reboot or power outage.
+#
+# One-time setup: Tailscale.app (Launch at login on) and Serve enabled for the tailnet, or headless:
+#   brew install tailscale
+#   sudo brew services start tailscale     # system daemon: starts at boot, before login
+#   sudo tailscale up                      # prints a login URL; sign in
+#   <checkout>/bin/remote-access           # this script
+#
+#   bin/remote-access          set up / show status
+#   bin/remote-access --off    stop serving Lesto
+set -e
+PORT="${LESTO_PORT:-${BATON_PORT:-${TICKETING_PORT:-7777}}}"
+TS=$(command -v tailscale || true)
+[ -z "$TS" ] && [ -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ] && TS=/Applications/Tailscale.app/Contents/MacOS/Tailscale
+if [ -z "$TS" ]; then
+  echo "tailscale is not installed. Run in Terminal.app:"
+  echo "  brew install tailscale && sudo brew services start tailscale && sudo tailscale up"
+  exit 1
+fi
+if ! "$TS" status >/dev/null 2>&1; then
+  echo "tailscale is installed but not signed in / not running. Run in Terminal.app:"
+  echo "  sudo brew services start tailscale && sudo tailscale up"
+  exit 1
+fi
+if [ "$1" = "--off" ]; then
+  "$TS" serve --https=443 off && echo "Lesto is no longer served on the tailnet."
+  exit 0
+fi
+curl -sf "http://127.0.0.1:$PORT/api/v1/health" >/dev/null || { echo "Lesto is not answering on 127.0.0.1:$PORT"; exit 1; }
+# If HTTPS certificates aren't enabled for the tailnet yet, this prints a link to enable them.
+"$TS" serve --bg "$PORT"
+echo
+"$TS" serve status
+NAME=$("$TS" status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')
+echo
+echo "Lesto on your devices: https://$NAME/"
+echo "(Install Tailscale on your phone/laptop and sign in with the same account.)"

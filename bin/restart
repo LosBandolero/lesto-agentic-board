@@ -1,0 +1,90 @@
+#!/bin/bash
+# Restart this checkout's Lesto server without sudo: stop its process and let launchd (KeepAlive) start a fresh
+# one. Waits until it's healthy again.
+#
+# Which process (TKT-265): never "whatever listens on a port". It is the one that holds this instance's lock
+# (<data dir>/lesto.lock, found the way the server finds it: LESTO_DB, LESTO_DATA_DIR, data/config.env), listens
+# on a TCP port and runs this checkout's server.py. So a port set in config.env, or changed since the server
+# started, needs nothing from you, and another program or another checkout's server is left alone.
+DIR="$(cd "$(dirname "$0")/.." && pwd -P)"
+. "$DIR/bin/service-lib.sh"
+
+# The lock file and configured port, from the server's own settings code. It fails (and nothing is stopped) when
+# the new process could not start anyway: missing .venv, a database setting Lesto refuses.
+INSTANCE="$("$DIR/bin/lesto" instance)" || { echo "can't read this checkout's settings (see above); nothing was stopped"; exit 1; }
+LOCK="$(printf '%s\n' "$INSTANCE" | sed -n 's/^lock=//p')"
+PORT="$(printf '%s\n' "$INSTANCE" | sed -n 's/^port=//p')"
+[ -n "$LOCK" ] && [ -n "$PORT" ] || { echo "can't read this checkout's lock file and port; nothing was stopped"; exit 1; }
+URL="http://127.0.0.1:$PORT"
+# Up is not the same as serving: a database the code can't use (schema newer/pending/blocked/unknown, TKT-68)
+# keeps the server up with 503s. Say so instead of a plain "restarted".
+# GET $1, the body on stdout; fails on an HTTP error or no answer. With python3, which Lesto needs anyway: a clean
+# Debian has no curl (TKT-240).
+fetch() {
+  python3 -I -c 'import sys, urllib.request as u
+sys.stdout.buffer.write(u.build_opener(u.ProxyHandler({})).open(sys.argv[1], timeout=10).read())' "$1" 2>/dev/null
+}
+schema_note() {
+  H=$(fetch "$URL/api/v1/health") || return 0
+  echo "$H" | grep -q '"ok": true' && return 0
+  echo "WARNING: the server is up but not serving the API: $(echo "$H" | grep -o '"schema[a-z_]*": "[^"]*"' | tr '\n' ' ')"
+}
+# Linux with the systemd user unit from bin/install-service (TKT-63): let systemd do it, no lsof needed. Only
+# when that unit runs this checkout.
+if [ "$(uname -s)" = Linux ]; then
+  for UNIT in "$UNIT_NEW" "$UNIT_OLD"; do
+    systemctl --user is-enabled "$UNIT" >/dev/null 2>&1 || continue
+    if ! service_is_ours "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$UNIT"; then
+      echo "note: the systemd user unit $UNIT is not this checkout's ($DIR); leaving it alone"
+      continue
+    fi
+    systemctl --user restart "$UNIT" || exit 1
+    for _ in $(seq 1 30); do
+      sleep 1
+      if fetch "$URL/api/v1/health" >/dev/null; then echo "restarted (systemd user unit)"; schema_note; exit 0; fi
+    done
+    echo "server did not come back within 30s; check data/logs/server.log and bin/install-service --status"; exit 1
+  done
+fi
+
+command -v lsof >/dev/null 2>&1 || { echo "lsof not found: can't tell which process is this checkout's server"; exit 1; }
+# Is $1 a server of this checkout (and not, say, a restore that holds the lock for a moment)?
+runs_this_checkout() {
+  local cmd cwd
+  cmd="$(ps -p "$1" -o command= 2>/dev/null)"
+  case "$cmd " in
+    *" $DIR/server.py "*) return 0 ;;
+    *" server.py "*) cwd="$(lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"; [ "$cwd" = "$DIR" ] ;;
+    *) return 1 ;;
+  esac
+}
+# Sets PID and URL to this instance's server, or returns 1.
+find_server() {
+  local p addr
+  for p in $(lsof -t -- "$LOCK" 2>/dev/null); do
+    addr="$(lsof -nP -a -p "$p" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+    [ -n "$addr" ] && runs_this_checkout "$p" || continue
+    PID="$p"
+    case "$addr" in \*:*) URL="http://127.0.0.1:${addr##*:}" ;; *) URL="http://$addr" ;; esac
+    return 0
+  done
+  return 1
+}
+
+PID=""
+if ! find_server; then
+  echo "no server of this checkout is running (none holds $LOCK); nothing was stopped (is the service installed? see README)"
+  if lsof -tiTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "another program listens on :$PORT; it was left alone"
+  fi
+  exit 1
+fi
+OLD="$PID"
+kill "$OLD"
+for _ in $(seq 1 30); do
+  sleep 1
+  if find_server && [ "$PID" != "$OLD" ] && fetch "$URL/api/v1/health" >/dev/null; then
+    echo "restarted (pid $OLD -> $PID)"; schema_note; exit 0
+  fi
+done
+echo "server did not come back within 30s; check data/logs/server.log"; exit 1

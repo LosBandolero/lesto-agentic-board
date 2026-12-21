@@ -1,0 +1,5 @@
+# v1 operations (and features) in docs/api/openapi-v1.json that the server doesn't serve yet (TKT-108).
+# tests/test_api_contract.py skips exactly these, naming the ticket, and keeps everything else strict.
+# Shrink-only: PendingGuard fails as soon as one of them is served, so each ticket removes its own lines
+# when it lands; an entry that isn't in INITIAL_PENDING (in the test) fails too.
+# Format: <operationId or feature:name>  # TKT-NNN

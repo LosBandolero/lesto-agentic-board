@@ -1,0 +1,62 @@
+#!/bin/sh
+# lesto: the command of a packaged install (ADR-0013 sections 1 and 5). It is the only entry point into the
+# bundled interpreter; the wheel's console scripts are deleted at build time because their shebangs name the
+# build machine. Installed as /opt/lesto/bin/lesto, linked from /usr/local/bin/lesto.
+#
+# Implemented here (TKT-195): find the tree through symlinks, point the client at the port in the config file
+# when the caller set no LESTO_URL, run `python3 -I -m lesto` (-I: ignore the user's PYTHON* variables and user
+# site-packages).
+# Implemented here (TKT-198): when started as root, the data-touching subcommands (db, restore, snapshot,
+# token --local) run as the service account with the three packaged path variables, because the data dir is 0750 and
+# a root-owned database file or -shm would lock the service out (ADR-0013 section 5). `setup` and `service` stay
+# root; any other user gets the HTTP client as before.
+set -eu
+
+self=$0
+while [ -L "$self" ]; do
+    dir=$(cd "$(dirname "$self")" && pwd)
+    target=$(readlink "$self")
+    case $target in
+        /*) self=$target ;;
+        *) self=$dir/$target ;;
+    esac
+done
+ROOT=$(cd "$(dirname "$self")/.." && pwd)
+
+config=${LESTO_CONFIG_FILE:-/etc/lesto/config.env}
+if [ -z "${LESTO_URL:-}" ] && [ -r "$config" ]; then
+    # a grep-style read, never a `source`: the file is data
+    port=$(sed -n 's/^LESTO_PORT=\([0-9][0-9]*\)[[:space:]]*$/\1/p' "$config" | tail -n 1)
+    if [ -n "$port" ]; then
+        LESTO_URL=http://127.0.0.1:$port
+        export LESTO_URL
+    fi
+fi
+
+# the data-touching subcommands, as root: become the service account, with the packaged paths (ADR-0013 section 3)
+data=0
+case ${1:-} in
+    db|restore|snapshot) data=1 ;;
+    token) for a in "$@"; do if [ "$a" = --local ]; then data=1; fi; done ;;
+esac
+if [ "$data" = 1 ] && [ "$(id -u)" = 0 ]; then
+    if [ "$(uname -s)" = Darwin ]; then
+        acct=_lesto data_dir="/Library/Application Support/Lesto" log_file=/Library/Logs/Lesto/server.log
+    else
+        acct=lesto data_dir=/var/lib/lesto log_file=/var/log/lesto/server.log
+    fi
+    umask 077
+    set -- env "LESTO_DATA_DIR=$data_dir" "LESTO_CONFIG_FILE=/etc/lesto/config.env" "LESTO_LOG_FILE=$log_file" \
+        "$ROOT/python/bin/python3" -I -m lesto "$@"
+    if command -v runuser >/dev/null 2>&1; then
+        exec runuser -u "$acct" -- "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        exec sudo -n -u "$acct" -- "$@"
+    elif command -v setpriv >/dev/null 2>&1; then
+        exec setpriv --reuid="$acct" --regid="$acct" --init-groups -- "$@"
+    fi
+    echo "lesto: cannot switch to the service account $acct (no runuser, sudo or setpriv); run this as that user" >&2
+    exit 2
+fi
+
+exec "$ROOT/python/bin/python3" -I -m lesto "$@"

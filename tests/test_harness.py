@@ -1,0 +1,408 @@
+"""The harness's own guards (TKT-69, TKT-123): on every OS it refuses data/, iCloud Drive and configured mirrors;
+it strips LESTO_/BATON_/TICKETING_ and libpq PG* variables and pins LESTO_DATA_DIR; it refuses Postgres URLs
+that aren't local lesto_test* databases; and on Postgres each server gets its own database from a template
+that is at head. tests/run.py's gate is tested here too, so CI's Postgres job can't pass by skipping."""
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import harness
+import run
+from harness import PROD_DATA, ROOT, Server, assert_safe, check_test_url, clean_env, postgres_only
+
+
+def tmpdir(test):
+    d = Path(tempfile.mkdtemp(prefix="baton-test-"))
+    test.addCleanup(shutil.rmtree, d, True)
+    return d
+
+
+class AssertSafe(unittest.TestCase):
+    def refused(self, path):
+        with self.assertRaisesRegex(RuntimeError, "refused"):
+            assert_safe(path)
+
+    def test_refuses_production_data(self):
+        self.refused(ROOT / "data")
+        self.refused(ROOT / "data" / "baton.db")
+        self.refused(ROOT / "data" / "backups" / "x" / ".." / "baton-1.db")
+        self.refused(ROOT / "tests" / ".." / "data")
+
+    def test_refuses_icloud_drive_on_every_os(self):
+        """Resolution needs no real folder, so this runs on Linux too; on a Mac it guards the live mirror."""
+        if harness.ICLOUD is None:
+            self.skipTest("no home directory")
+        self.assertIn(harness.ICLOUD, harness.FORBIDDEN)
+        self.refused(Path.home() / "Library" / "Mobile Documents")
+        self.refused(Path.home() / "Library" / "Mobile Documents" / "com~apple~CloudDocs" / "Baton")
+
+    def test_refuses_symlink_into_data(self):
+        tmp = tmpdir(self)
+        (tmp / "sneaky").symlink_to(PROD_DATA, target_is_directory=True)
+        self.refused(tmp / "sneaky" / "baton.db")
+
+    def test_allows_temp_dirs(self):
+        tmp = tmpdir(self)
+        self.assertEqual(assert_safe(tmp), tmp.resolve())
+
+    def test_configured_mirror_is_found(self):
+        tmp = tmpdir(self)
+        with mock.patch.dict(os.environ, {"BATON_MIRROR_DIR": str(tmp / "mirror"), "TICKETING_MIRROR_DIR": ""}):
+            self.assertIn((tmp / "mirror").resolve(), harness._configured_mirrors())
+
+
+class TestDatabaseUrl(unittest.TestCase):
+    """LESTO_TEST_DATABASE_URL picks the dialect; a Postgres one must be local and named lesto_test*."""
+
+    def test_dialects(self):
+        for raw in (None, "", "  ", "sqlite:///tmp/x.db"):
+            self.assertEqual(check_test_url(raw), "sqlite", raw)
+        for raw in ("postgresql://u:p@127.0.0.1:5432/lesto_test", "postgres://u@localhost/lesto_test_ci",
+                    "postgresql+psycopg://u@[::1]:5432/lesto_test?sslmode=disable"):
+            self.assertEqual(check_test_url(raw), "postgresql", raw)
+
+    def test_refusals(self):
+        for raw, why in (("postgresql://u@db.example.com/lesto_test", "host"),
+                         ("postgresql://u@10.0.0.5/lesto_test", "host"),
+                         ("postgresql:///lesto_test", "host"),  # libpq would fall back to PGHOST or a socket
+                         ("postgresql://u@127.0.0.1/lesto", "database"),
+                         ("postgresql://u@127.0.0.1/postgres", "database"),
+                         ("postgresql://u@127.0.0.1/", "database"),
+                         ("postgresql://u@127.0.0.1/lesto_test_tpl", "harness creates"),
+                         ("postgresql://u@127.0.0.1/lesto_test_0123456789ab", "harness creates"),
+                         ("postgresql://u@127.0.0.1/lesto_test?host=db.example.com", "query"),
+                         ("postgresql://u@127.0.0.1/lesto_test?service=prod", "query"),
+                         ("mysql://u@127.0.0.1/lesto_test", "scheme")):
+            with self.subTest(raw), self.assertRaisesRegex(RuntimeError, why):
+                check_test_url(raw)
+
+    def test_this_runs_dialect(self):
+        self.assertEqual(harness.DIALECT, check_test_url(os.environ.get(harness.TEST_URL_VAR)))
+
+
+class Isolation(unittest.TestCase):
+    """ADR-0010 A.4: nothing in the parent environment reaches a test server."""
+
+    POISON = {"LESTO_DATABASE_URL": "postgresql://lesto:secret@203.0.113.7/lesto",
+              "BATON_DATABASE_URL": "postgresql://lesto@203.0.113.7/lesto",
+              "LESTO_DB_HOST": "203.0.113.7", "LESTO_DB_PASSWORD": "secret",
+              "PGHOST": "203.0.113.7", "PGUSER": "prod", "PGPASSWORD": "secret", "PGSERVICE": "prod",
+              "PGPASSFILE": "/nonexistent/.pgpass", "PGSSLMODE": "disable", "PGOPTIONS": "-c search_path=evil",
+              "TICKETING_PORT": "7777"}
+
+    def test_clean_env_strips_every_generation_and_libpq(self):
+        with mock.patch.dict(os.environ, self.POISON):
+            env = clean_env(LESTO_PORT=1234)
+        self.assertEqual({k for k in env if k.startswith(("LESTO_", "BATON_", "TICKETING_", "PG"))}, {"LESTO_PORT"})
+        self.assertIn("PATH", env)
+
+    def test_poisoned_parent_env_is_ignored(self):
+        """A shell pointing at a real database and data dir: the test server uses only its temp dir."""
+        poison_dir = tmpdir(self)
+        poison = dict(self.POISON, LESTO_DATA_DIR=str(poison_dir), BATON_DB=str(poison_dir / "baton.db"),
+                      LESTO_MIRROR_DIR=str(poison_dir / "mirror"), LESTO_EXPORTS_DIR=str(poison_dir / "exports"))
+        with mock.patch.dict(os.environ, poison):
+            srv = Server(dialect="sqlite")
+            self.addCleanup(srv.cleanup)
+            env = srv.env()
+            srv.start()
+        self.assertEqual(env["LESTO_DATA_DIR"], str(srv.dir))
+        self.assertEqual(env["LESTO_DB"], str(srv.db))
+        for key in poison:
+            if key not in ("LESTO_DATA_DIR",):
+                self.assertNotIn(key, env)
+        health = srv.get("/api/health")
+        self.assertTrue(health["ok"])
+        self.assertEqual(health["database"]["type"], "sqlite")
+        self.assertNotIn("203.0.113.7", json.dumps(health) + srv.log())
+        self.assertTrue(srv.db.is_file())
+        self.assertEqual(list(poison_dir.iterdir()), [], "nothing written where the parent env pointed")
+
+    def test_data_dir_is_the_temp_dir_unless_the_test_sets_one(self):
+        srv = Server(dialect="sqlite")
+        self.addCleanup(srv.cleanup)
+        self.assertEqual(srv.env()["LESTO_DATA_DIR"], str(srv.dir))
+        own = Server(dialect="sqlite", extra_env={"BATON_DATA_DIR": "/tmp/own"})
+        self.addCleanup(own.cleanup)
+        self.assertNotIn("LESTO_DATA_DIR", own.env())
+        self.assertEqual(own.env()["BATON_DATA_DIR"], "/tmp/own")
+
+    def test_in_process_server_has_its_data_dir_checked(self):
+        d = tmpdir(self)
+        mod = harness.load_server_module(d)
+        self.assertEqual(mod.DB_PATH.parent.resolve(), d.resolve())
+        forbidden = tmpdir(self).resolve()  # stands in for data/, which a test never points at, even to read
+        with mock.patch.object(harness, "FORBIDDEN", harness.FORBIDDEN + (forbidden,)), \
+                self.assertRaisesRegex(RuntimeError, "refused"):
+            harness.load_server_module(tmpdir(self), LESTO_DATA_DIR=forbidden, LESTO_DB=tmpdir(self) / "x.db")
+
+
+class StartTimeout(unittest.TestCase):
+    """TKT-180: a slow CI agent made start() fail at 15 s with a bare, empty log. The defaults leave headroom and
+    the message says how long it waited and whether the server was still running."""
+
+    def test_defaults_leave_headroom_for_a_throttled_agent(self):
+        self.assertGreaterEqual(harness.STARTUP_TIMEOUT, 60)
+        self.assertGreaterEqual(harness.REQUEST_TIMEOUT, 30)
+
+    def test_a_hung_start_says_how_long_and_that_the_process_still_runs(self):
+        import subprocess
+        import sys
+        srv = Server(dialect="sqlite")
+        self.addCleanup(srv.cleanup)
+        hung = lambda: subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])  # noqa: E731
+        with mock.patch.object(srv, "spawn", hung):
+            with self.assertRaises(RuntimeError) as cm:
+                srv.start(timeout=0.5)
+        msg = str(cm.exception)
+        self.assertRegex(msg, r"did not become healthy after \d+\.\d s \(pid \d+ still running\)")
+        self.assertIn("server log (empty)", msg)
+
+
+class Tags(unittest.TestCase):
+    def test_sqlite_only_list_is_committed(self):
+        """Every @sqlite_only test is in tests/sqlite_only.txt and nothing else is (A.4), on every run."""
+        # a fresh loader: unittest.main() puts bin/test -k patterns on the default one
+        suite = unittest.TestLoader().discover(str(ROOT / "tests"), top_level_dir=str(ROOT / "tests"))
+        found = {t.id() for t in _flatten(suite) if harness.dialect_of(t) == "sqlite"}
+        self.assertEqual(found, run.expected_sqlite_only(),
+                         "update tests/sqlite_only.txt together with the @sqlite_only tags")
+
+    def test_tags_skip_on_the_other_dialect(self):
+        class Both(unittest.TestCase):
+            @harness.sqlite_only("a file")
+            def test_s(self):
+                pass
+
+            @harness.postgres_only("a server")
+            def test_p(self):
+                pass
+
+            def test_any(self):
+                pass
+
+        result = unittest.TestResult()
+        unittest.TestLoader().loadTestsFromTestCase(Both).run(result)
+        skipped = {t._testMethodName: why for t, why in result.skipped}
+        if harness.DIALECT == "sqlite":
+            self.assertEqual(skipped, {"test_p": "PostgreSQL-only: a server"})
+        else:
+            self.assertEqual(skipped, {"test_s": "SQLite-only: a file"})
+        self.assertEqual(harness.dialect_of(Both("test_s")), "sqlite")
+        self.assertEqual(harness.dialect_of(Both("test_p")), "postgresql")
+        self.assertIsNone(harness.dialect_of(Both("test_any")))
+
+    def test_a_server_on_postgres_skips_until_the_server_supports_it(self):
+        with mock.patch.object(harness, "SERVER_POSTGRES", False):
+            with self.assertRaises(unittest.SkipTest) as cm:
+                Server(dialect="postgresql")
+        self.assertEqual(str(cm.exception), harness.PENDING_POSTGRES)
+
+
+def _flatten(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from _flatten(item)
+        else:
+            yield item
+
+
+class Gate(unittest.TestCase):
+    """tests/run.py's Postgres gate, on a fake result: CI's Postgres job fails rather than skip."""
+
+    class Fake(unittest.TestCase):
+        @harness.postgres_only("x")
+        def test_pg(self):
+            pass
+
+        @harness.sqlite_only("y")
+        def test_lite(self):
+            pass
+
+        def test_any(self):
+            pass
+
+    def gate(self, skipped, require=True, dialect="postgresql", expected=None):
+        tests = {n: self.Fake(n) for n in ("test_pg", "test_lite", "test_any")}
+        result = mock.Mock(started=list(tests.values()), skipped=[(tests[n], why) for n, why in skipped.items()])
+        lite = {tests["test_lite"].id()} if expected is None else expected
+        with mock.patch.object(harness, "DIALECT", dialect), mock.patch.object(run, "expected_sqlite_only",
+                                                                                  return_value=lite):
+            return run.postgres_gate(result, require)
+
+    def test_a_real_postgres_run_passes(self):
+        summary, problems = self.gate({"test_lite": "SQLite-only: y"})
+        self.assertEqual(summary, "postgres tests ran: 1, skipped: 0 (pending TKT-121: 0)")
+        self.assertEqual(problems, [])
+
+    def test_pending_skips_fail(self):
+        summary, problems = self.gate({"test_lite": "SQLite-only: y", "test_any": harness.PENDING_POSTGRES})
+        self.assertIn("pending TKT-121: 1", summary)
+        self.assertTrue(any("skipped as" in p for p in problems), problems)
+
+    def test_nothing_ran_fails(self):
+        _, problems = self.gate({"test_lite": "SQLite-only: y", "test_pg": "PostgreSQL-only: x"})
+        self.assertIn("no Postgres test ran", problems)
+        self.assertTrue(any("Postgres-only test(s) skipped" in p for p in problems), problems)
+
+    def test_unexpected_sqlite_only_skips_fail(self):
+        _, problems = self.gate({"test_lite": "SQLite-only: y"}, expected=set())
+        self.assertTrue(any("sqlite_only.txt" in p for p in problems), problems)
+
+    def test_required_but_not_a_postgres_run_fails(self):
+        self.assertEqual(self.gate({}, dialect="sqlite"), (None, [
+            f"{harness.REQUIRE_POSTGRES_VAR}=1 but {harness.TEST_URL_VAR} is not a postgresql:// URL"]))
+        self.assertEqual(self.gate({}, dialect="sqlite", require=False), (None, []))
+
+    def test_without_require_it_only_reports(self):
+        summary, problems = self.gate({"test_any": harness.PENDING_POSTGRES}, require=False)
+        self.assertIn("pending TKT-121: 1", summary)
+        self.assertEqual(problems, [])
+
+
+class CiOptions(unittest.TestCase):
+    """tests/run.py's --require and --junit-xml (TKT-149): a CI stage can't go green because a JS shell or the
+    build backend was missing, and CI gets every outcome, including setUpClass skips and failed subtests."""
+
+    class Sample(unittest.TestCase):
+        def test_ok(self):
+            pass
+
+        def test_fails(self):
+            self.assertEqual(1, 2)
+
+        def test_sub(self):
+            for i in (1, 2):
+                with self.subTest(i=i):
+                    self.assertEqual(i, 1)
+
+        @unittest.skip("no engine")
+        def test_skipped(self):
+            pass
+
+    class ClassSkip(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            raise unittest.SkipTest("no hatchling")
+
+        def test_never(self):
+            pass
+
+    def run_sample(self, *classes):
+        suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(c) for c in classes)
+        with open(os.devnull, "w") as out:
+            return run.Runner(stream=out, verbosity=0).run(suite)
+
+    def test_split_options(self):
+        self.assertEqual(run.split_options(["-k", "x", "--require", "a", "--junit-xml", "o.xml", "--require", "b"]),
+                         ("o.xml", ["a", "b"], ["-k", "x"]))
+        with self.assertRaises(SystemExit):
+            run.split_options(["--require"])
+
+    def test_require_gate(self):
+        result = self.run_sample(self.Sample, self.ClassSkip)
+        self.assertEqual(run.require_gate(result, ["test_ok", "test_fails"]), [])  # a failure is not a skip
+        problems = run.require_gate(result, ["test_skipped", "ClassSkip", "nothing_like_this"])
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("skipped", problems[0])
+        self.assertIn("no hatchling", problems[1])
+        self.assertIn("no test matching 'nothing_like_this' ran", problems[2])
+
+    def test_junit_xml(self):
+        result = self.run_sample(self.Sample, self.ClassSkip)
+        root = run.junit_xml(result, 1.5).getroot()
+        cases = {c.get("name"): c for c in root.iter("testcase")}
+        self.assertIsNone(cases["test_ok"].find("*"))
+        self.assertIn("1 != 2", cases["test_fails"].find("failure").text)
+        self.assertEqual(cases["test_skipped"].find("skipped").get("message"), "no engine")
+        self.assertTrue(any(c.find("failure") is not None and "i=2" in n for n, c in cases.items()), list(cases))
+        self.assertTrue(any("ClassSkip" in n and c.find("skipped") is not None for n, c in cases.items()), list(cases))
+        self.assertEqual((root.get("tests"), root.get("failures"), root.get("errors"), root.get("skipped")),
+                         (str(len(cases)), "2", "0", "2"))
+        d = tmpdir(self)
+        run.junit_xml(result, 1.5).write(d / "r.xml", encoding="utf-8", xml_declaration=True)
+        self.assertTrue((d / "r.xml").read_text().startswith("<?xml"))
+
+
+@postgres_only("the harness's Postgres side: template, per-test databases, libpq isolation")
+class PostgresHarness(unittest.TestCase):
+    def setUp(self):
+        self.pg = harness.postgres()
+
+    def test_template_is_rebuilt_at_head(self):
+        if str(ROOT) not in harness.sys.path:
+            harness.sys.path.insert(0, str(ROOT))
+        from lesto.storage import schema
+        self.assertEqual(self.pg.template_revision(), schema.HEAD_REVISION)
+
+    def test_each_server_gets_its_own_database_dropped_on_cleanup(self):
+        a, b = Server(pending_ok=True), Server(pending_ok=True)
+        self.addCleanup(a.cleanup)
+        self.addCleanup(b.cleanup)
+        self.assertNotEqual(a.database, b.database)
+        for srv in (a, b):
+            self.assertRegex(srv.database, harness.CLONE_RE)
+            self.assertTrue(self.pg.exists(srv.database))
+            self.assertEqual(self.pg.scalar(srv.database, "SELECT version_num FROM alembic_version"),
+                             self.pg.template_revision())
+            self.assertEqual(self.pg.scalar(srv.database, "SELECT count(*) FROM workflows WHERE builtin"), 1)
+            env = srv.env()
+            self.assertEqual(env["LESTO_DATABASE_URL"], srv.database_url)
+            self.assertNotIn("LESTO_DB", env)
+            self.assertEqual(env["LESTO_DATA_DIR"], str(srv.dir))
+        with self.pg.connect(a.database) as conn:
+            conn.execute("INSERT INTO projects (key, name, created_at, updated_at, workflow_id) "  # NOT NULL since 0002
+                         "SELECT 'ISO', 'only in a', now(), now(), id FROM workflows WHERE builtin")
+        self.assertEqual(self.pg.scalar(b.database, "SELECT count(*) FROM projects"), 0, "clones are separate")
+        self.assertEqual(self.pg.scalar(self.pg.template(), "SELECT count(*) FROM projects"), 0, "template intact")
+        name = a.database
+        a.cleanup()
+        self.assertFalse(self.pg.exists(name))
+
+    def test_advisory_locks_are_per_database(self):
+        """Two test servers never share a lease, write or migrate lock: neither the key nor its scope."""
+        from lesto.storage.migrations.config import lock_key
+        a, b = self.pg.clone(), self.pg.clone()
+        self.addCleanup(self.pg.drop, a)
+        self.addCleanup(self.pg.drop, b)
+        self.assertNotEqual(lock_key(a, "public", "lease"), lock_key(b, "public", "lease"))
+        key = lock_key(a, "public", "lease")
+        with self.pg.connect(a) as holder, self.pg.connect(b) as other, self.pg.connect(a) as rival:
+            self.assertTrue(holder.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()[0])
+            self.assertFalse(rival.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()[0],
+                             "same database: the lock is held")
+            self.assertTrue(other.execute("SELECT pg_try_advisory_lock(%s)", (key,)).fetchone()[0],
+                            "another database: the same key is free")
+
+    def test_libpq_variables_cannot_steer_the_harness(self):
+        with mock.patch.dict(os.environ, {"PGOPTIONS": "-c application_name=poisoned", "PGDATABASE": "postgres",
+                                          "PGHOST": "203.0.113.7", "PGCONNECT_TIMEOUT": "1"}):
+            with self.pg.connect() as conn:
+                db, app = conn.execute("SELECT current_database(), current_setting('application_name')").fetchone()
+        self.assertEqual(db, self.pg.admin_db)
+        self.assertNotEqual(app, "poisoned")
+
+    def test_only_per_test_databases_are_dropped(self):
+        for name in (self.pg.admin_db, harness.TEMPLATE_DB, "postgres", "lesto", "lesto_test_x"):
+            with self.subTest(name), self.assertRaisesRegex(RuntimeError, "refused to drop"):
+                self.pg.drop(name)
+
+
+@postgres_only("the guard that the server really runs on PostgreSQL")
+class PostgresGuard(unittest.TestCase):
+    def test_server_reports_postgresql(self):
+        """A.4: with LESTO_TEST_DATABASE_URL set, health must say postgresql. Before TKT-121 the server ignored
+        LESTO_DATABASE_URL and served its temp SQLite file; this keeps a regression from passing by skipping."""
+        srv = Server(pending_ok=True)
+        self.addCleanup(srv.cleanup)
+        srv.start()
+        self.assertEqual(srv.get("/api/health")["database"]["type"], "postgresql",
+                         "the server ignored LESTO_DATABASE_URL: Postgres support is TKT-121/TKT-138")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Cut tile: an L-shaped channel splits a tile into two interlocking parts</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M4 16a12 12 0 0 1 12-12h12v30h32v14a12 12 0 0 1-12 12H16A12 12 0 0 1 4 48z" fill="#edece8"/><path d="M34 4h14a12 12 0 0 1 12 12v12H34z" fill="#ffb224"/>
+</svg>

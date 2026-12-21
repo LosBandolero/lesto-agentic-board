@@ -1,0 +1,35 @@
+# Lesto installer test VM: Rocky Linux 9 (stands in for RHEL and Alma 9) (arm64, native, systemd). TKT-191 / TKT-204 / TKT-207. Driven by bin/lima-matrix.
+#
+# ISOLATION (docs/runbooks/lima-vm-matrix.md): the VM mounts nothing from this Mac (no home folder, no checkout, no
+# data/, no cloud-synced folder), forwards no port to the host, and is reached over SSH only. The zip under test goes in with
+# `limactl copy`. tests/test_lima_matrix.py refuses a template that breaks any of this.
+minimumLimaVersion: 2.0.0
+
+# The image template comes from Lima's own pinned (checksummed) list. The default mounts template is NOT used.
+base:
+- template:_images/rocky-9
+
+vmType: vz
+arch: aarch64
+
+cpus: 2
+memory: 2GiB
+disk: 10GiB
+
+# plain: no guest agent, so nothing is mounted or forwarded even if a line below were edited away. The explicit
+# empty mounts list and the ignore-everything port rule below say the same thing a second time.
+plain: true
+mounts: []
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true
+containerd:
+  system: false
+  user: false
+rosetta:
+  enabled: false
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+user:
+  name: lima

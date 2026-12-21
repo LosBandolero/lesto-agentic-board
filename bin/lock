@@ -1,0 +1,5 @@
+#!/bin/sh
+# Regenerate requirements/*.lock from requirements/*.in with the sha256 of every file PyPI has for each
+# exact pin, and check every pin's dependencies are pinned too (TKT-136). Needs the network; developers
+# only, never at start. Stdlib only. Same .in + same PyPI files = byte-identical lock.
+cd "$(dirname "$0")/.." && exec python3 -I bin/runtime_env.py lock "$@"

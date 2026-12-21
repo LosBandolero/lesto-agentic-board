@@ -1,0 +1,34 @@
+#!/bin/sh
+# Type-check the web app with tsc --noEmit (ADR-0011, TKT-128). Optional and dev-only: running Lesto and
+# bin/test never need Node. CI runs it as its own typecheck step.
+#   bin/typecheck              install the pinned typescript (package-lock.json) if needed, then check
+#   bin/typecheck --pretty     extra args go to tsc
+# Installs with `npm ci --ignore-scripts` only when node_modules doesn't already hold the locked typescript
+# version, so a second run needs no network.
+cd "$(dirname "$0")/.." || exit 1
+
+if ! command -v node >/dev/null 2>&1 || ! command -v npm >/dev/null 2>&1; then
+    echo "bin/typecheck: needs Node 22 or newer with npm, which is not on PATH." >&2
+    echo "  It is optional: bin/test and running Lesto don't need Node (ADR-0011)." >&2
+    echo "  Install Node (e.g. 'brew install node@22') to run the type check; CI runs it too." >&2
+    exit 2
+fi
+
+major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null)
+if [ -n "$major" ] && [ "$major" -lt 22 ] 2>/dev/null; then
+    echo "bin/typecheck: Node $(node --version) is older than 22, which CI uses; results may differ." >&2
+fi
+
+# The locked and the installed typescript versions ('' when missing).
+locked=$(node -p 'JSON.parse(require("fs").readFileSync("package-lock.json","utf8")).packages["node_modules/typescript"].version' 2>/dev/null)
+installed=$(node -p 'JSON.parse(require("fs").readFileSync("node_modules/typescript/package.json","utf8")).version' 2>/dev/null)
+if [ -z "$locked" ]; then
+    echo "bin/typecheck: package-lock.json has no typescript entry." >&2
+    exit 1
+fi
+if [ "$installed" != "$locked" ]; then
+    echo "bin/typecheck: installing typescript $locked from package-lock.json"
+    npm ci --ignore-scripts --no-audit --no-fund || exit 1
+fi
+
+exec npx --no-install tsc -p tsconfig.json "$@"

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""Check the DCO sign-off of a range of commits (TKT-144, ADR-0007, ADR-0012 §4). Stdlib only; also runs on
+macOS's /usr/bin/python3 (3.9).
+
+    bin/dco-check                      the commits on this branch that are not on main (origin/main, else main)
+    bin/dco-check A..B [REV ...]       any git rev-list range, e.g. <last green main build>..HEAD on main
+    bin/dco-check --warn-only-author EMAIL ...   that author's commits only warn (repeatable)
+    bin/dco-check --on-main RANGE      a main build: the commits are already on main, so the fix text says
+                                       how to stop it happening again instead of how to rewrite them
+
+A commit passes if it has a `Signed-off-by: Name <email>` trailer matching its author (name and email,
+ignoring case), in the commit's trailer block (the last paragraph), where `git commit -s` puts it.
+Not checked: merge commits (their changes are the commits they merge, which are checked), and commits
+authored by a GitHub App bot (`name[bot]` with GitHub's `...name[bot]@users.noreply.github.com` address:
+Dependabot and the like cannot certify the DCO, and a person reviews and merges what they open).
+Exit 0 when every checked commit passes or only warns, 1 when one fails, 2 on a usage or git error.
+
+Strictness (decided in TKT-144, until the public launch): CI fails on any unsigned commit by anyone else,
+on branches and on main. The maintainer's own commits, which today include every agent commit, only warn:
+nobody signs off for the owner by machine. At the public launch, drop --warn-only-author from ci/dco
+and every commit must be signed off.
+"""
+import re
+import subprocess
+import sys
+
+USAGE = "usage: bin/dco-check [--warn-only-author EMAIL]... [--on-main] [RANGE...]"
+IDENTITY = """The sign-off must name the commit's author exactly as shown above. -s/--signoff takes your git
+config, so check first that `git config user.name` and `git config user.email` give that name and email
+(if the author itself is wrong, fix the config, then `git commit --amend --reset-author --no-edit`)."""
+FIX = """How to fix:
+  the last commit only:      git commit --amend -s --no-edit
+  every commit on a branch:  git rebase --signoff main      (origin/main if your local main is behind)
+then push again with --force-with-lease, since the commits change.
+""" + IDENTITY + """
+Signing off certifies the Developer Certificate of Origin 1.1 (CONTRIBUTING.md)."""
+FIX_ON_MAIN = """These commits are already on main, which is never rewritten. Sign off from now on with
+`git commit -s`, and run bin/dco-check before you push; a branch is fixed before it lands with
+`git rebase --signoff main`.
+""" + IDENTITY + """
+Signing off certifies the Developer Certificate of Origin 1.1 (CONTRIBUTING.md)."""
+BOT_EMAIL = re.compile(r"^(?:\d+\+)?([a-z0-9][a-z0-9-]*\[bot\])@users\.noreply\.github\.com$")
+
+
+def git(*args):
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip() or 'exit %d' % r.returncode}")
+    return r.stdout
+
+
+def default_range():
+    for base in ("origin/main", "main"):
+        if subprocess.run(["git", "rev-parse", "--verify", "--quiet", base + "^{commit}"],
+                          capture_output=True).returncode == 0:
+            return [base + "..HEAD"]
+    raise RuntimeError("neither origin/main nor main exists here; pass a range (e.g. main..HEAD)")
+
+
+def norm(s):
+    return " ".join(s.split()).casefold()
+
+
+def signoffs(trailers):
+    out = []
+    for value in trailers.split("\x01"):
+        m = re.match(r"^\s*(.*?)\s*<([^<>]+)>\s*$", value)
+        if m:
+            out.append((norm(m.group(1)), m.group(2).strip().casefold()))
+    return out
+
+
+def is_bot(name, email):
+    """A GitHub App bot: GitHub's bot noreply address, and the author name is that same `slug[bot]`. A person
+    who only calls themselves something[bot], or uses another address, is checked as usual."""
+    m = BOT_EMAIL.match(email.strip().casefold())
+    return bool(m) and m.group(1) == name.strip().casefold()
+
+
+def commits(revs):
+    """[(sha, author name, author email, [(name, email) signed off], subject)], oldest first, no merges."""
+    fmt = "%H%x00%an%x00%ae%x00%(trailers:key=Signed-off-by,valueonly,separator=%x01)%x00%s%x1e"
+    out = git("log", "--no-merges", "--reverse", f"--format={fmt}", *revs, "--")
+    rows = []
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if not rec:
+            continue
+        sha, name, email, trailers, subject = rec.split("\x00")
+        rows.append((sha, name, email, signoffs(trailers), subject))
+    return rows
+
+
+def main(argv):
+    warn_only, revs, on_main = set(), [], False
+    it = iter(argv)
+    for a in it:
+        if a == "--warn-only-author":
+            v = next(it, None)
+            if not v:
+                print(USAGE, file=sys.stderr)
+                return 2
+            warn_only.add(v.strip().casefold())
+        elif a == "--on-main":
+            on_main = True
+        elif a in ("-h", "--help"):
+            print(__doc__.strip())
+            return 0
+        elif a.startswith("-"):
+            print(USAGE, file=sys.stderr)
+            return 2
+        else:
+            revs.append(a)
+    try:
+        revs = revs or default_range()
+        rows = commits(revs)
+    except RuntimeError as e:
+        print(f"bin/dco-check: {e}", file=sys.stderr)
+        return 2
+    failed = warned = bots = 0
+    for sha, name, email, signed, subject in rows:
+        if (norm(name), email.strip().casefold()) in signed:
+            continue
+        if is_bot(name, email):
+            bots += 1
+            print(f"DCO skipped: {sha[:12]} {subject[:72]}\n    author {name} <{email}> is a GitHub App bot")
+            continue
+        what = (f"{sha[:12]} {subject[:72]}\n    author {name} <{email}>: no matching Signed-off-by"
+                + (f" (has: {', '.join(f'{n} <{e}>' for n, e in signed)})" if signed else ""))
+        if email.strip().casefold() in warn_only:
+            warned += 1
+            print(f"DCO warning: {what}")
+        else:
+            failed += 1
+            print(f"DCO FAILED: {what}")
+    checked = len(rows)
+    print(f"dco-check: {' '.join(revs)}: {checked} commit(s) checked, {checked - failed - warned - bots} signed "
+          f"off, {bots} bot(s), {warned} warning(s), {failed} failure(s)")
+    if failed:
+        print(FIX_ON_MAIN if on_main else FIX)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

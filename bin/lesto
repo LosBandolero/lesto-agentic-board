@@ -1,0 +1,513 @@
+#!/usr/bin/env python3
+"""lesto — command-line client for Lesto (also reachable as `tk` and, from before the rename, `baton`).
+
+  tk projects                              list projects
+  tk project-add KEY "Name" [--path P] [--desc D]
+  tk board KEY                             show board
+  tk ls KEY [--status s1,s2] [--q text]    list tickets
+  tk add KEY "Title" [--type bug] [--priority high] [--status backlog] [--assignee a] [--labels x,y] [--parent KEY-1] [--desc D]
+  tk show KEY-N
+  tk mv KEY-N STATUS [-m "comment"]        Default workflow: backlog in_progress in_review in_test done released
+                                           (other workflows add or rename columns, e.g. blocked: `tk board KEY`
+                                           shows a project's own columns)
+  tk edit KEY-N [--title T] [--type ..] [--priority ..] [--assignee ..] [--labels ..] [--desc D]
+               [--blocked-by KEY-1,KEY-2]      (replaces the list; --blocked-by "" clears it)
+  tk comment KEY-N "text"
+  tk rm KEY-N
+  tk release KEY [NAME] [--only KEY-1,KEY-2] [-m "note"]   move Done to Released as one release (default name: today)
+  tk release-rm KEY NAME                   delete a release no ticket uses (move its tickets off it first)
+  tk activity [KEY]
+  tk backup                                take a snapshot now
+  tk snippet KEY                           a CLAUDE.md block for the project's agents (its workflow, actor, ...)
+  lesto token create NAME --scope read|write|admin [--expires 2027-01-31T00:00:00Z]
+                                           create an API token; its secret is printed once (TKT-84)
+  lesto token list | lesto token revoke ID
+  lesto token create|list|revoke ... --local
+                                           the same, written straight into this instance's database (no
+                                           server, no token): the first admin token when tokens are required
+  lesto user add NAME [--admin | --role viewer|member|admin] --local
+  lesto user passwd NAME --local | disable NAME --local | enable NAME --local | list --local
+                                           user accounts, written straight into this instance's database: the
+                                           first admin and a locked-out admin's new password (TKT-243). The
+                                           password is asked for, or read with --password-stdin
+  lesto person add NAME --chat CHAT_ID [--alias A]... [--project KEY]...
+                                           someone who gets Telegram messages about the projects they own (admin;
+                                           TKT-231). NAME is the name tickets are assigned to them under
+  lesto person list | rm NAME | deliveries NAME
+  lesto person test NAME                   send one real Telegram message to that person, to check the chat id
+  lesto owners set KEY [NAME]...           who owns project KEY (replaces the list; no names clears it)
+  lesto owners list KEY
+
+Settings: LESTO_URL (default http://127.0.0.1:7777), LESTO_ACTOR, and LESTO_TOKEN, sent as
+`Authorization: Bearer` when set (BATON_URL, BATON_ACTOR and BATON_TOKEN still work).
+LESTO_TOKEN_FILE names a file that holds the token instead (its first non-empty line), so the secret stays out
+of shell profiles: a regular file, yours, mode 600. If both are set, LESTO_TOKEN wins and the file is not read.
+  lesto db current|history|upgrade [--sql]|stamp REV --force
+                                           schema migrations of this checkout's database (runs the server's
+                                           code from .venv, not over HTTP; TKT-68)
+  lesto db copy --from URL|PATH --to URL|PATH
+                                           copy a stopped instance into a new, empty database
+                                           (SQLite <-> PostgreSQL), verified (TKT-124)
+  lesto restore [SNAPSHOT] [--check] [--wait SECONDS]
+                                           list the snapshots (local and mirror), or restore one into this
+                                           instance's SQLite database; the server must be stopped (bin/restore
+                                           stops and starts the service around it; TKT-174)
+  lesto snapshot [--reason NAME] [--wait SECONDS]
+                                           an offline copy of this instance's SQLite database into its snapshot
+                                           folder, lesto-<reason>-<ts>.db (default reason: manual); the server
+                                           must be stopped. preupgrade-* snapshots are kept to the newest 3
+                                           (install.sh takes one before an upgrade; TKT-210)
+
+Installed with pip/pipx (TKT-62), `lesto` also runs the server and the MCP server:
+  lesto serve [--host H] [--port P] [--data-dir D]
+  lesto mcp
+"""
+import argparse, errno, json, os, stat, sys, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
+
+# Settings prefixes, newest first: LESTO_ (TKT-99), then the pre-rename BATON_ and TICKETING_.
+ENV_PREFIXES = ("LESTO_", "BATON_", "TICKETING_")
+
+
+def env(name, default=None):
+    return next((os.environ[p + name] for p in ENV_PREFIXES if p + name in os.environ), default)
+
+
+# resolve(): this file is usually reached through a symlink (bin/tk, bin/baton, /usr/local/bin/lesto) (TKT-67).
+# In a checkout VERSION is one folder up (bin/..); in the installed package (lesto/client.py, TKT-62) it is
+# next to this file.
+_HERE = Path(__file__).resolve().parent
+VERSION = next(p for p in (_HERE / "VERSION", _HERE.parent / "VERSION") if p.is_file()).read_text().strip()
+
+
+BASE = env("URL", "http://127.0.0.1:7777").rstrip("/")
+ACTOR = env("ACTOR", os.environ.get("USER", "cli"))
+
+
+# --- token file (TKT-264) -------------------------------------------------------------------------------------
+# This block is the same, byte for byte, in bin/lesto and mcp_server.py: each is a stand-alone stdlib script, so
+# they share no module. tests/test_token_file.py fails when the two copies differ; change them together.
+TOKEN_FILE_CAP = 4096      # bytes; a token is one short line
+TOKEN_FILE_FORBID = 0o077  # no group/other bits at all: mode 600 or 400
+
+
+class TokenFileError(RuntimeError):
+    """LESTO_TOKEN_FILE cannot be used. The message names the path and the reason, never the file's content."""
+
+
+def read_token_file(name):
+    """The token in the file `name`: its first non-empty line, stripped. Checked without following
+    or waiting: one open with O_NOFOLLOW (the file itself may not be a symlink) and O_NONBLOCK (a FIFO cannot hang
+    us), then fstat and read on that descriptor (no stat-then-read race): a regular file, owned by the current
+    user, with no group/other mode bits, at most TOKEN_FILE_CAP bytes. Owner and mode are not checked where
+    there is no os.geteuid (Windows: POSIX modes mean nothing there). No message quotes what the file holds."""
+    path = os.path.expanduser(name)
+
+    def refused(why):
+        return TokenFileError(f"token file {path} (LESTO_TOKEN_FILE) {why}")
+
+    if not hasattr(os, "O_NOFOLLOW") and os.path.islink(path):
+        raise refused("is a symlink, not a regular file")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise refused("does not exist") from None
+    except OSError as e:
+        if e.errno == errno.ELOOP:
+            raise refused("is a symlink, not a regular file") from None
+        raise refused(f"cannot be opened ({errno.errorcode.get(e.errno, e.errno)})") from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise refused("is not a regular file")
+        if hasattr(os, "geteuid"):
+            if st.st_uid != os.geteuid():
+                raise refused(f"must be owned by the user running this (uid {os.geteuid()}), not uid {st.st_uid}")
+            if st.st_mode & TOKEN_FILE_FORBID:
+                raise refused(f"is open to group or others (mode {stat.S_IMODE(st.st_mode):03o}); "
+                              "it must be mode 600 or 400: chmod 600 it")
+        if st.st_size > TOKEN_FILE_CAP:
+            raise refused(f"is larger than {TOKEN_FILE_CAP} bytes")
+        raw = os.read(fd, TOKEN_FILE_CAP + 1)
+    except OSError as e:
+        raise refused(f"cannot be read ({errno.errorcode.get(e.errno, e.errno)})") from None
+    finally:
+        os.close(fd)
+    if len(raw) > TOKEN_FILE_CAP:
+        raise refused(f"is larger than {TOKEN_FILE_CAP} bytes")
+    token = next((ln.strip() for ln in raw.decode("ascii", "replace").splitlines() if ln.strip()), "")
+    if not token:
+        raise refused("is empty")
+    if not all("!" <= ch <= "~" for ch in token):  # one printable ASCII word; anything else cannot be a header
+        raise refused("does not hold a token on its first non-empty line (a space or a non-printable character)")
+    return token
+
+
+def api_token():
+    """The API token to send, or "" for none: LESTO_TOKEN when it is set and not blank, else the content of the
+    file LESTO_TOKEN_FILE names (the older BATON_/TICKETING_ prefixes work for both). The environment wins: with
+    both set the file is not even opened. Raises TokenFileError for a file that cannot be used; a broken token
+    file never falls back to sending no token."""
+    token = (env("TOKEN") or "").strip()
+    if token:
+        return token
+    name = (env("TOKEN_FILE") or "").strip()
+    return read_token_file(name) if name else ""
+# --- end of the token file block ------------------------------------------------------------------------------
+
+
+def auth_headers():
+    """Authorization: Bearer <token>, when one is configured: $LESTO_TOKEN (else $BATON_TOKEN; TKT-84), else the
+    file $LESTO_TOKEN_FILE names (TKT-264). Never printed. A token file that cannot be used ends the command."""
+    try:
+        token = api_token()
+    except TokenFileError as e:
+        sys.exit(f"error: {e}")
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
+def error_text(raw):
+    """The message of an error body: legacy {"error": "text"} or v1 {"error": {"code", "message", ...}}."""
+    try:
+        err = json.loads(raw).get("error")
+    except (ValueError, AttributeError):
+        return None
+    return err.get("message") if isinstance(err, dict) else err
+
+
+def http(method, path, body=None, prefix="/api"):
+    req = urllib.request.Request(BASE + prefix + path, method=method,
+                                 data=json.dumps(body).encode() if body is not None else None,
+                                 headers={"Content-Type": "application/json", **auth_headers()})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            raw = r.read()
+            return json.loads(raw) if raw else None
+    except urllib.error.HTTPError as e:
+        with e:
+            msg = error_text(e.read()) or f"HTTP {e.code}"
+        if e.code == 401:
+            msg += (" (set LESTO_TOKEN, or LESTO_TOKEN_FILE to a file that holds it, to a valid token; "
+                    "`lesto token create --local` makes the first one)")
+        sys.exit(f"error: {msg}")
+    except urllib.error.URLError as e:
+        sys.exit(f"error: server not reachable at {BASE} ({e.reason}). Is it running? If it runs on another "
+                 "port or host, set LESTO_URL (e.g. export LESTO_URL=http://127.0.0.1:7788).")
+
+
+def local_path(p):
+    """A --path as the server must get it: absolute, resolved where the user is (TKT-177). The server reads
+    agents only from an absolute path, never from its own working directory."""
+    return os.path.abspath(os.path.expanduser(p)) if p.strip() else ""
+
+
+def v1(method, path, body=None):
+    return http(method, path, body, prefix="/api/v1")
+
+
+def agent_snippet(project):
+    """The CLAUDE.md block for a project (TKT-73), from its v1 representation (getProject: key, name, workflow,
+    statuses with their kinds). The one source of the snippet: README.md and docs/mcp.md show this function's output
+    for an example project, and tests/test_clients.py checks they still match. The web UI's copy is a port,
+    agentSnippet() in static/js/snippet.js; SnippetTests in tests/test_ui_logic.py fails unless both give the same
+    text, so change them together."""
+    key, statuses = project["key"], project["statuses"]
+    ids = [f"`{st['id']}`" for st in statuses]
+    of = lambda *kinds: [f"`{st['id']}`" for st in statuses if st.get("kind") in kinds]  # noqa: E731
+    waiting, active, accepted, released = of("waiting"), of("active"), of("finished", "ready"), of("released")
+    start = (waiting or ids)[0]
+    wf = (project.get("workflow") or {}).get("name") or "its own"
+    lines = ["## Status tracking",
+             f"This project is tracked in Lesto (MCP server `lesto`, project key `{key}`). Its workflow ({wf}) is "
+             + " → ".join(ids) + ".", ""]
+    lines.append(f"- New work goes to {start}. File bugs with `create_ticket`, `type: \"bug\"`, the steps to "
+                 "reproduce and what you expected in the description.")
+    if active:
+        rest = active[1:]
+        later = (f", then {', '.join(rest[:-1]) + ' and ' if len(rest) > 1 else ''}{rest[-1]} as it moves on"
+                 if rest else "")
+        lines.append(f"- When you start a ticket, move it to {active[0]}{later}.")
+    if accepted:
+        lines.append(f"- When the work is accepted, move it to {' or '.join(accepted)}.")
+    if released and of("ready"):
+        lines.append(f"- When the work is live, release {' and '.join(of('ready'))} with the `release` tool (name "
+                     f"it, e.g. `v0.2`) instead of moving tickets to {released[0]} one by one.")
+    lines += ["- Add a short comment on every move (`move_ticket` with `comment`).",
+              "- Pass `actor` with your agent name (e.g. `actor: \"backend-developer\"`) on every create, move, "
+              "update, comment and release, so the board credits you.",
+              "- To react to the team's moves, call `watch_events` once without `after` and keep its `next_cursor`; "
+              "on each later call pass it as `after`, keep the new `next_cursor`, and repeat while `has_more` is "
+              "true. If it reports `cursor_expired`, start again without `after`."]
+    return "\n".join(lines) + "\n"
+
+
+def line(t):
+    a = f" @{t['assignee']}" if t["assignee"] else ""
+    l = f" [{', '.join(t['labels'])}]" if t["labels"] else ""
+    b = f" BLOCKED by {', '.join(t['blocked_by'])}" if t.get("blocked") else ""
+    return f"  {t['key']:<9} {t['type']:<6} {t['priority']:<8} {t['title']}{a}{l}{b}"
+
+
+def server_command(argv):
+    """`lesto db ...`, `lesto restore ...`, `lesto snapshot ...` and `lesto token ... --local` in a checkout: the
+    server's own code does them (it needs SQLAlchemy and Alembic), so run server.py from the checkout's .venv. This
+    file stays stdlib-only. The installed package routes them in lesto/cli.py instead."""
+    root = _HERE.parent
+    server = root / "server.py"
+    if not server.is_file():
+        sys.exit(f"error: `lesto {argv[0]}` needs the server's files next to this command (a checkout or the package)")
+    venv = root / ".venv" / "bin" / "python"
+    py = str(venv) if os.access(venv, os.X_OK) else sys.executable
+    os.execv(py, [py, "-u", str(server), *argv])
+
+
+def db_command(argv):
+    server_command(["db", *argv])
+
+
+def is_local_token_command(argv):
+    return argv[:1] == ["token"] and "--local" in argv[1:]
+
+
+def user_command_args(argv):
+    """The arguments of `lesto user ...`, also after the global `--as NAME` (ignored: a user command records no
+    agent), or None for any other command."""
+    rest = argv[2:] if argv[:1] == ["--as"] else argv[1:] if argv[:1] and argv[0].startswith("--as=") else argv
+    return rest if rest[:1] == ["user"] else None
+
+
+def main():
+    if sys.argv[1:2] == ["db"]:
+        return db_command(sys.argv[2:])
+    if sys.argv[1:2] in (["restore"], ["snapshot"], ["instance"]):
+        return server_command(sys.argv[1:])
+    if is_local_token_command(sys.argv[1:]):
+        return server_command(sys.argv[1:])
+    if (user_args := user_command_args(sys.argv[1:])) is not None:  # `lesto user ... --local` (TKT-243)
+        return server_command(user_args)
+    p = argparse.ArgumentParser(prog=os.path.basename(sys.argv[0]), description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--as", dest="actor", metavar="NAME",
+                   help="who is making the change, e.g. an agent name (default: $LESTO_ACTOR or $USER)")
+    p.add_argument("--version", action="version", version=f"lesto {VERSION}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("projects")
+    pa = sub.add_parser("project-add"); pa.add_argument("key"); pa.add_argument("name")
+    pa.add_argument("--path", default=""); pa.add_argument("--desc", default="")
+    b = sub.add_parser("board"); b.add_argument("project")
+    ls = sub.add_parser("ls"); ls.add_argument("project"); ls.add_argument("--status"); ls.add_argument("--q")
+    for name in ("add", "edit"):
+        x = sub.add_parser(name)
+        x.add_argument("target"); 
+        if name == "add":
+            x.add_argument("title")
+        else:
+            x.add_argument("--title")
+        for f in ("type", "priority", "status", "assignee", "labels", "parent", "desc"):
+            x.add_argument(f"--{f}")
+        x.add_argument("--blocked-by", dest="blocked_by")
+    sh = sub.add_parser("show"); sh.add_argument("key")
+    mv = sub.add_parser("mv"); mv.add_argument("key"); mv.add_argument("status"); mv.add_argument("-m", "--message")
+    c = sub.add_parser("comment"); c.add_argument("key"); c.add_argument("text")
+    rm = sub.add_parser("rm"); rm.add_argument("key")
+    ac = sub.add_parser("activity"); ac.add_argument("project", nargs="?")
+    rl = sub.add_parser("release"); rl.add_argument("project"); rl.add_argument("name", nargs="?")
+    rl.add_argument("--only"); rl.add_argument("-m", "--message")
+    rr = sub.add_parser("release-rm"); rr.add_argument("project"); rr.add_argument("name")
+    sub.add_parser("backup")
+    sn = sub.add_parser("snippet", help="a CLAUDE.md block telling agents how to track work in this project")
+    sn.add_argument("project")
+    tok = sub.add_parser("token", help="API tokens (admin): create, list, revoke")
+    tsub = tok.add_subparsers(dest="token_cmd", required=True)
+    tc = tsub.add_parser("create"); tc.add_argument("name")
+    tc.add_argument("--scope", required=True, choices=("read", "write", "admin")); tc.add_argument("--expires")
+    tc.add_argument("--user", metavar="USERNAME", help="the token acts as this user, never with more than the user's "
+                                                       "role allows (default: a service token named NAME)")
+    tsub.add_parser("list")
+    tr = tsub.add_parser("revoke"); tr.add_argument("id", type=int)
+    per = sub.add_parser("person", help="people who get Telegram notifications (admin): add, list, rm, test")
+    psub = per.add_subparsers(dest="person_cmd", required=True)
+    pad = psub.add_parser("add"); pad.add_argument("name"); pad.add_argument("--chat", required=True)
+    pad.add_argument("--alias", action="append", default=[]); pad.add_argument("--project", action="append", default=[])
+    psub.add_parser("list")
+    for name in ("rm", "test", "deliveries"):
+        psub.add_parser(name).add_argument("name")
+    own = sub.add_parser("owners", help="the business owners of a project (admin): set, list")
+    osub = own.add_subparsers(dest="owners_cmd", required=True)
+    oset = osub.add_parser("set"); oset.add_argument("project"); oset.add_argument("names", nargs="*")
+    osub.add_parser("list").add_argument("project")
+    a = p.parse_args()
+    global ACTOR
+    if a.actor and a.actor.strip():
+        ACTOR = a.actor.strip()
+
+    if a.cmd == "projects":
+        for pr in http("GET", "/projects"):
+            counts = " ".join(f"{k}:{v}" for k, v in pr["counts"].items() if v)
+            noun = "ticket" if pr["total"] == 1 else "tickets"  # padded: the counts stay in one column
+            print(f"{pr['key']:<6} {pr['name']:<28} {pr['total']:>3} {noun:<7}  {counts}".rstrip())
+    elif a.cmd == "project-add":
+        pr = http("POST", "/projects", {"key": a.key, "name": a.name, "path": local_path(a.path), "description": a.desc})
+        print(f"created project {pr['key']}")
+    elif a.cmd == "board":
+        bd = http("GET", f"/projects/{a.project}/board")
+        print(f"{bd['project']['name']} ({bd['project']['key']})")
+        for col in bd["columns"]:
+            print(f"\n{col['label'].upper()} ({len(col['tickets'])})")
+            for t in col["tickets"]:
+                print(line(t))
+    elif a.cmd == "ls":
+        params = {k: v for k, v in {"status": a.status, "q": a.q}.items() if v}
+        for t in http("GET", f"/projects/{a.project}/tickets" + ("?" + urllib.parse.urlencode(params) if params else "")):
+            print(f"{t['status_label']:<12}" + line(t))
+    elif a.cmd in ("add", "edit"):
+        body = {k: getattr(a, k) for k in ("type", "priority", "status", "assignee", "labels", "parent") if getattr(a, k)}
+        if a.desc:
+            body["description"] = a.desc
+        if a.blocked_by is not None:
+            body["blocked_by"] = a.blocked_by
+        body["actor"] = ACTOR
+        if a.cmd == "add":
+            body["title"] = a.title
+            t = http("POST", f"/projects/{a.target}/tickets", body)
+            print(f"created {t['key']}: {t['title']}")
+        else:
+            if a.title:
+                body["title"] = a.title
+            t = http("PATCH", f"/tickets/{a.target}", body)
+            print(f"updated {t['key']}")
+    elif a.cmd == "show":
+        t = http("GET", f"/tickets/{a.key}")
+        rel = f"  release: {t['release']}" if t.get("release") else ""
+        print(f"{t['key']}  {t['title']}\n  status: {t['status_label']}{rel}  type: {t['type']}  priority: {t['priority']}"
+              f"  assignee: {t['assignee'] or '-'}  labels: {', '.join(t['labels']) or '-'}  parent: {t['parent'] or '-'}")
+        if t["blocked_by"]:
+            print(f"  blocked by: {', '.join(t['blocked_by'])}" + ("  (BLOCKED)" if t["blocked"] else "  (all done)"))
+        if t["blocks"]:
+            print(f"  blocks: {', '.join(t['blocks'])}")
+        if t["description"]:
+            print("\n" + t["description"])
+        for cm in t["comments"]:
+            print(f"\n  -- {cm['author'] or 'anon'} @ {cm['created_at']}\n  {cm['body']}")
+    elif a.cmd == "mv":
+        body = {"status": a.status, "actor": ACTOR}
+        if a.message:
+            body["comment"] = a.message
+        t = http("PATCH", f"/tickets/{a.key}", body)
+        print(f"{t['key']} -> {t['status_label']}")
+    elif a.cmd == "comment":
+        http("POST", f"/tickets/{a.key}/comments", {"body": a.text, "author": ACTOR}); print("ok")
+    elif a.cmd == "rm":
+        print(http("DELETE", f"/tickets/{a.key}"))
+    elif a.cmd == "activity":
+        path = "/activity" + (f"?project={a.project}" if a.project else "")
+        for e in http("GET", path):
+            if e["field"] == "comment":
+                body = " ".join(e["new"].split())
+                change = "comment: " + (body[:77] + "..." if len(body) > 80 else body)
+            else:
+                change = f"{e['field']}: {e['old'] or ''} -> {e['new'] or ''}"
+            print(f"{e['at']}  {e['ticket']:<9} {e['actor'] or '-':<12} {change}")
+    elif a.cmd == "release":
+        body = {"actor": ACTOR, "name": a.name, "comment": a.message}
+        if a.only:
+            body["keys"] = a.only
+        r = http("POST", f"/projects/{a.project}/release", {k: v for k, v in body.items() if v})
+        print(f"released {len(r['tickets'])} as {r['release']}: {', '.join(r['tickets'])}")
+    elif a.cmd == "release-rm":  # TKT-181: the exact name, one percent-encoded path segment (a '/' too)
+        key = urllib.parse.quote(a.project.strip().upper(), safe="")
+        v1("DELETE", f"/projects/{key}/releases/{urllib.parse.quote(a.name, safe='')}?"
+           + urllib.parse.urlencode({"actor": ACTOR}))
+        print(f"deleted release {a.name}")
+    elif a.cmd == "backup":
+        print(http("POST", "/backups"))
+    elif a.cmd == "snippet":
+        sys.stdout.write(agent_snippet(v1("GET", f"/projects/{urllib.parse.quote(a.project.strip().upper(), safe='')}")))
+    elif a.cmd == "token":
+        token_command(a)
+    elif a.cmd == "person":
+        person_command(a)
+    elif a.cmd == "owners":
+        owners_command(a)
+
+
+def pages(path):
+    """Every item of a v1 list, following next_cursor."""
+    cursor = None
+    while True:
+        page = v1("GET", path + ("?" + urllib.parse.urlencode({"cursor": cursor}) if cursor else ""))
+        yield from page["items"]
+        cursor = page["next_cursor"]
+        if not cursor:
+            return
+
+
+def person_line(p):
+    extra = (f"  aliases: {', '.join(p['aliases'])}" if p["aliases"] else "") + ("" if p["enabled"] else "  (off)")
+    return f"{p['name']:<20} chat {p['telegram_chat_id']:<16} projects: {', '.join(p['projects']) or '-'}{extra}"
+
+
+def person_command(a):
+    """`lesto person ...` over /api/v1/people (admin scope; TKT-231). The bot token never passes through here."""
+    name = urllib.parse.quote(getattr(a, "name", ""), safe="")
+    if a.person_cmd == "add":
+        p = v1("POST", "/people", {"name": a.name, "telegram_chat_id": a.chat, "aliases": a.alias,
+                                   "projects": [k.strip().upper() for k in a.project]})
+        print(f"added {p['name']} (projects: {', '.join(p['projects']) or 'none yet: lesto owners set KEY NAME'})")
+    elif a.person_cmd == "list":
+        for p in pages("/people"):
+            print(person_line(p))
+    elif a.person_cmd == "rm":
+        v1("DELETE", f"/people/{name}?" + urllib.parse.urlencode({"actor": ACTOR}))
+        print(f"removed {a.name}")
+    elif a.person_cmd == "test":
+        r = v1("POST", f"/people/{name}/test", {"actor": ACTOR})
+        if not r["sent"]:
+            sys.exit(f"error: Telegram did not take the message: {r['detail']}")
+        print(f"sent a test message to {a.name}")
+    else:
+        for d in pages(f"/people/{name}/deliveries"):
+            print(f"{d['created_at']}  {d['outcome']:<15} {d['event_id']:<16} {d['detail']}")
+
+
+def owners_command(a):
+    key = urllib.parse.quote(a.project.strip().upper(), safe="")
+    if a.owners_cmd == "set":
+        names = [n.strip() for arg in a.names for n in arg.split(",") if n.strip()]  # NAME NAME or NAME,NAME
+        owners = v1("PUT", f"/projects/{key}/owners", {"names": names})["items"]
+        print(f"{a.project.strip().upper()} owners: {', '.join(p['name'] for p in owners) or 'none'}")
+    else:
+        for p in pages(f"/projects/{key}/owners"):
+            print(person_line(p))
+
+
+def token_command(a):
+    """`lesto token ...` over /api/v1/tokens (admin scope). The secret goes to stdout once, alone on its line."""
+    if a.token_cmd == "create":
+        body = {"name": a.name, "scope": a.scope, "actor": ACTOR}
+        if a.expires:
+            body["expires_at"] = a.expires
+        if a.user:
+            body["user"] = a.user
+        t = v1("POST", "/tokens", body)
+        print(f"created token {t['id']} '{t['name']}' ({t['scope']}). The secret is shown only now; keep it in "
+              "LESTO_TOKEN:", file=sys.stderr)
+        print(t["secret"])
+    elif a.token_cmd == "list":
+        cursor = None
+        while True:
+            page = v1("GET", "/tokens" + ("?" + urllib.parse.urlencode({"cursor": cursor}) if cursor else ""))
+            for t in page["items"]:
+                state = "revoked" if t["revoked_at"] else "live"
+                print(f"{t['id']:>4}  {t['name']:<24} {t['scope']:<6} {state:<8} created {t['created_at']}  "
+                      f"last used {t['last_used_at'] or '-'}  expires {t['expires_at'] or 'never'}")
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+    else:
+        v1("DELETE", f"/tokens/{a.id}?" + urllib.parse.urlencode({"actor": ACTOR}))
+        print(f"revoked token {a.id}")
+
+
+if __name__ == "__main__":
+    main()

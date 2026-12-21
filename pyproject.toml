@@ -1,0 +1,76 @@
+# The installable package (TKT-62): `pipx install lesto` / `uvx lesto serve` give one `lesto` command with
+# `serve`, `mcp` and the CLI commands. Nothing is published yet (TKT-49/81 need the owner's approval).
+#
+# Layout: a git checkout stays runnable exactly as before (bin/start, bin/lesto, python3 server.py,
+# python3 mcp_server.py, launchd). The wheel maps those files into the `lesto` package (force-include below),
+# next to the package's own modules (lesto/cli.py now, lesto/storage/ later, ADR-0010).
+#
+# Dependencies: the ranges here are the contract (ADR-0010 §7). The exact, hash-pinned versions a checkout's
+# .venv uses are in requirements/*.in and *.lock (TKT-136); tests/test_packaging.py checks that every pin
+# there is inside these ranges, so the venv and the wheel never disagree.
+#
+# Build: hatchling is a build-time tool only; nothing from it is imported at run time.
+#   python3 -m pip wheel --no-deps -w dist .        (or: pipx install .   /   uv build)
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "lesto"
+dynamic = ["version"]
+description = "A minimal, local, Jira-like tracker for people and their AI agents, with an MCP server."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "static/fonts/*-OFL.txt"]
+requires-python = ">=3.10"
+authors = [{ name = "the Lesto authors" }]
+keywords = ["tracker", "kanban", "jira", "mcp", "claude", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Web Environment",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Software Development :: Bug Tracking",
+]
+# The server's core dependencies (ADR-0010 §7). Mako, MarkupSafe and typing-extensions come with alembic and
+# SQLAlchemy. The CLI and `lesto mcp` import none of them.
+dependencies = [
+    "SQLAlchemy>=2.0,<3",
+    "alembic>=1.13,<2",
+]
+
+[project.optional-dependencies]
+# Database drivers are extras (ADR-0010 §7): pipx install 'lesto[postgres]'. LGPL-3.0, see requirements/postgres.in.
+postgres = ["psycopg[binary]>=3.1,<4"]
+
+[project.scripts]
+lesto = "lesto.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/LosBandolero/lesto-agentic-board"
+Issues = "https://github.com/LosBandolero/lesto-agentic-board/issues"
+
+# One version for all of Lesto: the VERSION file (TKT-67).
+[tool.hatch.version]
+path = "VERSION"
+pattern = "^(?P<version>[0-9][^\\s]*)\\s*$"
+
+[tool.hatch.build.targets.wheel]
+packages = ["lesto"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"server.py" = "lesto/server.py"
+"mcp_server.py" = "lesto/mcp_server.py"
+"bin/lesto" = "lesto/client.py"
+"static" = "lesto/static"
+"VERSION" = "lesto/VERSION"
+# the v1 reference: served at /api/v1/openapi.json and the source of v1's request-body checks (TKT-104)
+"docs/api/openapi-v1.json" = "lesto/openapi-v1.json"
+
+[tool.hatch.build.targets.sdist]
+only-include = ["lesto", "server.py", "mcp_server.py", "bin/lesto", "static", "VERSION", "LICENSE", "NOTICE",
+                "README.md", "pyproject.toml", "docs/api/openapi-v1.json"]

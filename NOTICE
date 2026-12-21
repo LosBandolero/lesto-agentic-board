@@ -1,0 +1,19 @@
+Lesto
+Copyright 2026 the Lesto authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository also includes the following third-party files, each under its
+own licence:
+
+- Instrument Serif (static/fonts/InstrumentSerif-*.woff2)
+  Copyright 2022 The Instrument Serif Project Authors
+  SIL Open Font License 1.1, see static/fonts/InstrumentSerif-OFL.txt
+
+- Inter Tight (static/fonts/InterTight-*.woff2)
+  Copyright 2022 The Inter Project Authors
+  SIL Open Font License 1.1, see static/fonts/InterTight-OFL.txt
+
+- JetBrains Mono (static/fonts/JetBrainsMono-*.woff2)
+  Copyright 2020 The JetBrains Mono Project Authors
+  SIL Open Font License 1.1, see static/fonts/JetBrainsMono-OFL.txt

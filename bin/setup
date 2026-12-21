@@ -1,0 +1,21 @@
+#!/bin/bash
+# Create or update the checkout's .venv from the hash-pinned lock files (TKT-136, ADR-0010 §7).
+#   bin/setup                 runtime deps (requirements/runtime.lock)
+#   bin/setup --postgres      plus the PostgreSQL driver (requirements/postgres.lock); sticky on later runs
+#   bin/setup --python PATH   build the venv with that interpreter instead of python3 from PATH
+# Idempotent: a second run with nothing changed does nothing and needs no network. It needs the network
+# only when it installs. A broken venv (e.g. after a Python upgrade) is rebuilt, and one left without pip (the
+# first run on a Debian/Ubuntu without python3-venv) is completed in place (TKT-276). bin/start and bin/test
+# then use .venv/bin/python; they never install anything themselves.
+# It does not restart the server: run bin/restart afterwards (docs/runbooks/switch-to-venv.md).
+set -euo pipefail
+PY="${LESTO_SETUP_PYTHON:-${BATON_SETUP_PYTHON:-python3}}"
+ARGS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --python) [ $# -ge 2 ] || { echo "usage: bin/setup [--postgres] [--python PATH]"; exit 2; }; PY="$2"; shift 2 ;;
+    *) ARGS+=("$1"); shift ;;
+  esac
+done
+cd "$(dirname "$0")/.."
+exec "$PY" -I bin/runtime_env.py setup ${ARGS[@]+"${ARGS[@]}"}

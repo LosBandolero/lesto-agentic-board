@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Update the frozen v1 contract baseline, deliberately (ADR-0009 A.6, TKT-108). Stdlib only.
+
+    bin/api-baseline                              show the changes; record them if none is breaking
+    bin/api-baseline --check                      show the changes; exit 1 if the baseline is out of date
+    bin/api-baseline --accept-breaking "reason"   record breaking changes too, with the reason in the changelog
+    bin/api-baseline --full                       also print a unified diff of the two documents
+
+docs/api/openapi-v1.baseline.json is a byte copy of docs/api/openapi-v1.json as of the last deliberate
+update. tests/test_api_contract.py fails bin/test while the spec has a breaking change against it, or any
+contract change it doesn't record yet. Breaking changes are refused unless --accept-breaking names a reason;
+the reason and the list of breaks go into docs/api/CHANGELOG.md under "Unreleased". Commit the baseline with
+the spec change, and name the api_version minor bump in the commit (docs/api/deprecation-policy.md §8).
+"""
+import argparse
+import datetime
+import difflib
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tests"))
+import openapi_diff as od  # noqa: E402
+
+CHANGELOG_HEADING = "### Breaking (accepted into the contract baseline)"
+
+
+def changelog_entry(spec, changes, reason, today):
+    listed = "; ".join(f"{c.where}: {c.what}" for c in changes[:20])
+    more = f"; and {len(changes) - 20} more" if len(changes) > 20 else ""
+    return (f"- {today}, api_version {spec.get('info', {}).get('version', '?')}: {reason.strip()} "
+            f"(bin/api-baseline). Breaks: {listed}{more}.\n")
+
+
+def record_in_changelog(path, entry):
+    """Add `entry` under CHANGELOG_HEADING in the "## Unreleased" section, creating the heading at the end of
+    that section when it is missing."""
+    text = path.read_text(encoding="utf-8")
+    start = text.find("\n## Unreleased")
+    if start < 0:
+        raise SystemExit(f"api-baseline: {path} has no '## Unreleased' section to record the reason in")
+    ends = [i for i in (text.find("\n## ", start + 1), text.find("\n<!--", start + 1)) if i >= 0]
+    end = min(ends) if ends else len(text)
+    heading = text.find(CHANGELOG_HEADING, start, end)
+    if heading >= 0:
+        nxt = text.find("\n### ", heading + 1, end)
+        at = nxt if nxt >= 0 else end
+        text = text[:at].rstrip("\n") + "\n" + entry + text[at:]
+    else:
+        text = text[:end].rstrip("\n") + f"\n\n{CHANGELOG_HEADING}\n" + entry + text[end:]
+    path.write_text(text, encoding="utf-8")
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--check", action="store_true", help="only report; exit 1 if the baseline is out of date")
+    ap.add_argument("--accept-breaking", metavar="REASON", help="record breaking changes, with this reason")
+    ap.add_argument("--full", action="store_true", help="also print a unified diff")
+    ap.add_argument("--spec", type=Path, default=od.SPEC_PATH, help=argparse.SUPPRESS)
+    ap.add_argument("--baseline", type=Path, default=od.BASELINE_PATH, help=argparse.SUPPRESS)
+    ap.add_argument("--changelog", type=Path, default=od.CHANGELOG_PATH, help=argparse.SUPPRESS)
+    ap.add_argument("--today", default=datetime.date.today().isoformat(), help=argparse.SUPPRESS)
+    args = ap.parse_args(argv)
+    if args.accept_breaking is not None and not args.accept_breaking.strip():
+        print("api-baseline: --accept-breaking needs a reason (it goes into the changelog)", file=sys.stderr)
+        return 2
+
+    spec_text = args.spec.read_text(encoding="utf-8")
+    spec = json.loads(spec_text)
+    if not args.baseline.exists():
+        if args.check:
+            print(f"api-baseline: no baseline at {args.baseline}", file=sys.stderr)
+            return 1
+        args.baseline.write_text(spec_text, encoding="utf-8")
+        print(f"api-baseline: created {args.baseline} (api_version {spec['info']['version']})")
+        return 0
+    base_text = args.baseline.read_text(encoding="utf-8")
+    base = json.loads(base_text)
+
+    changes = od.diff_specs(base, spec)
+    breaks = od.breaking(changes)
+    contract_differs = od.normalise(base) != od.normalise(spec)
+    if changes:
+        print(f"api-baseline: {len(changes)} contract change(s), {len(breaks)} breaking:")
+        print(od.format_changes(changes))
+    elif contract_differs:
+        print("api-baseline: the contract differs in ways the diff rules don't classify (use --full to see it)")
+    elif base_text != spec_text:
+        print("api-baseline: only descriptions changed")
+    else:
+        print("api-baseline: the baseline is up to date")
+        return 0
+    if args.full:
+        sys.stdout.writelines(difflib.unified_diff(base_text.splitlines(True), spec_text.splitlines(True),
+                                                   str(args.baseline), str(args.spec)))
+    if args.check:
+        return 1 if contract_differs else 0
+    if breaks and args.accept_breaking is None:
+        print(f"\napi-baseline: refused: {len(breaks)} breaking change(s). Read {od.POLICY}.\n"
+              f"Make the change additive, or, if the break is deliberate (preview period, or a security fix), run "
+              f"bin/api-baseline --accept-breaking \"<reason>\"", file=sys.stderr)
+        return 1
+    if breaks:
+        record_in_changelog(args.changelog, changelog_entry(spec, breaks, args.accept_breaking, args.today))
+        print(f"api-baseline: recorded the reason in {args.changelog}")
+    args.baseline.write_text(spec_text, encoding="utf-8")
+    print(f"api-baseline: updated {args.baseline}")
+    additive = [c for c in changes if c.kind == "additive"]
+    if additive and base.get("info", {}).get("version") == spec.get("info", {}).get("version"):
+        print(f"note: additive changes but info.version is still {spec['info']['version']}. After the public "
+              f"launch every additive change bumps the minor version; name the bump in the commit (ADR-0009 A.6).")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

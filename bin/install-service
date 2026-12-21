@@ -1,0 +1,382 @@
+#!/bin/bash
+# Install Lesto as a service that starts automatically and restarts if it dies.
+# macOS (launchd):
+#   sudo bin/install-service --system -> LaunchDaemon: starts at boot, even before anyone logs in
+#                                       (the production setup: survives power outages)
+#   bin/install-service               -> LaunchAgent: starts when you log in (no sudo; dev machines)
+#   bin/install-service --uninstall
+#   Also removes the pre-rename com.ticketing.server service if it is still installed.
+#   To restart a running service use bin/restart, never this script.
+# Linux (systemd user unit, TKT-63):
+#   bin/install-service               -> ~/.config/systemd/user/lesto-checkout.service, enabled and (re)started
+#   bin/install-service --status | --uninstall
+#   Starts at login; `sudo loginctl enable-linger $USER` makes it start at boot without a login.
+# Names (TKT-240): a new install is lesto-checkout.service / com.lesto.checkout. One already installed as
+#   baton.service / com.baton.server keeps that name when it is re-installed.
+# Run bin/setup first (TKT-274): an install (not --print, --status or --uninstall) asks the same question
+#   bin/start asks before it starts the server (bin/runtime_env.py check, with the python bin/start would
+#   pick). If the server could not start (.venv missing, broken or incomplete), the script says so, exits 1
+#   and has written, stopped and started nothing.
+# Both: bin/install-service --print writes the unit/plist it would install to stdout and changes nothing.
+#   -h/--help prints the usage; any other unknown argument exits 2 and changes nothing (TKT-176).
+#   A service is replaced or uninstalled only from the checkout it runs (TKT-176): before it touches anything,
+#   the script reads every agent, daemon or unit the action would replace or remove (both names, and the
+#   pre-rename com.ticketing.server). One that runs another checkout, or whose checkout can't be read, is
+#   refused with exit 2, naming both paths. To move the service: --uninstall from the checkout that owns it,
+#   then install from the new one. One whose checkout no longer exists is replaced, with a note.
+#   Re-installing from the same checkout replaces it in place, one launcher as always (TKT-5).
+# LESTO_SERVICE_PLATFORM (or BATON_SERVICE_PLATFORM)=linux|darwin overrides `uname -s` (tests use it to print the Linux unit on a Mac).
+# LESTO_SERVICE_TEST_ROOT is for tests/test_service.py only, NEVER for operators. It prefixes the files the
+#   script reads and writes (/Library/LaunchDaemons, /Users/<owner>), so the daemon and --system paths can be
+#   tested without root, but launchctl would still act on the real labels: a stray exported value would make the
+#   guards look in the wrong place and then stop the real service. So when it is set, every command that can act
+#   on a service (launchctl, sudo, systemctl, loginctl, pmset, lsof) must resolve to a stub inside that folder;
+#   otherwise the script exits 2 before doing anything.
+set -euo pipefail
+DIR="$(cd "$(dirname "$0")/.." && pwd -P)"   # -P: physical path, never an old symlinked one
+. "$DIR/bin/service-lib.sh"   # service_checkout: which checkout an installed service runs
+TEST_ROOT="${LESTO_SERVICE_TEST_ROOT:-}"
+DAEMONS="$TEST_ROOT/Library/LaunchDaemons"
+if [ -n "$TEST_ROOT" ]; then
+  root_real="$(cd "$TEST_ROOT" 2>/dev/null && pwd -P)" || {
+    echo "LESTO_SERVICE_TEST_ROOT is for tests only; refusing: $TEST_ROOT is not a folder"; exit 2; }
+  for tool in launchctl sudo systemctl loginctl pmset lsof; do
+    found="$(command -v "$tool" 2>/dev/null || true)"
+    case "$found" in
+      "$root_real"/*|"$TEST_ROOT"/*) ;;
+      *) echo "LESTO_SERVICE_TEST_ROOT is for tests only; refusing: $tool is '${found:-missing}', not a stub under $TEST_ROOT"
+         exit 2 ;;
+    esac
+  done
+fi
+
+USAGE_MAC="usage: bin/install-service [--print | --uninstall | --system]   (--system needs sudo)"
+USAGE_LINUX="usage: bin/install-service [--print | --status | --uninstall]   (--system is macOS only)"
+# Parse everything before acting: one action at most. Nothing has been touched yet.
+ACTION="" HELP=""
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help) HELP=1 ;;
+    "") ACTION=--bad ;;                                            # an empty argument is not "install"
+    *) if [ -n "$ACTION" ]; then ACTION=--bad; else ACTION="$arg"; fi ;;   # two actions: refuse both
+  esac
+done
+PLATFORM="${LESTO_SERVICE_PLATFORM:-${BATON_SERVICE_PLATFORM:-$(uname -s)}}"
+case "$PLATFORM" in Linux|linux) USAGE="$USAGE_LINUX" ;; *) USAGE="$USAGE_MAC" ;; esac
+if [ -n "$HELP" ]; then echo "$USAGE"; exit 0; fi
+
+# Refuse (exit 2, nothing changed) to replace or remove a service that runs another checkout, or whose checkout
+# can't be read (TKT-176). One whose checkout is gone (no bin/start there any more) may go, with a note.
+guard_other_checkout() {
+  local f="$1" theirs ours="$DIR"
+  [ -f "$f" ] || return 0
+  theirs="$(service_checkout "$f")"
+  if [ -z "$theirs" ]; then
+    echo "refusing: $f is installed, but which checkout it runs can't be read from it"
+    echo "  this one:  $ours"
+    echo "Look at it, and remove it with bin/install-service --uninstall from its own checkout first."
+    exit 2
+  fi
+  if [ -d "$theirs" ]; then theirs="$(cd "$theirs" && pwd -P)"; fi
+  [ "$theirs" = "$ours" ] && return 0
+  if [ ! -f "$theirs/bin/start" ]; then
+    if [ "$ACTION" = --uninstall ]; then
+      echo "note: $f runs $theirs, which no longer exists (no bin/start there); removing it"
+    else
+      echo "note: $f runs $theirs, which no longer exists (no bin/start there); replacing it"
+    fi
+    return 0
+  fi
+  echo "refusing: $f runs another checkout:"
+  echo "  installed: $theirs"
+  echo "  this one:  $ours"
+  echo "To update it, run bin/install-service from $theirs. To move the service here, run"
+  echo "bin/install-service --uninstall from $theirs first. To preview what would be installed: --print"
+  exit 2
+}
+
+# TKT-274: would bin/start refuse to start the server from this checkout? Then installing a service gives a unit
+# that says "installed" and never comes up. Same interpreter choice and same check as bin/start, so whatever
+# starts today still installs: exit 78 is the only refusal, and a check that is missing or fails some other way
+# never blocks an install (bin/start starts anyway then, too). -B: as root (--system) leave no root-owned .pyc.
+# Call it before the first thing an install writes, stops or starts.
+require_runtime() {
+  local py=python3 rc=0
+  [ -f "$DIR/bin/runtime_env.py" ] || return 0
+  if [ -x "$DIR/.venv/bin/python" ] && "$DIR/.venv/bin/python" -I -c '' 2>/dev/null; then py="$DIR/.venv/bin/python"; fi
+  (cd "$DIR" && PATH="/usr/local/bin:/opt/homebrew/bin:$PATH" "$py" -I -B bin/runtime_env.py check --quiet --installing) || rc=$?
+  [ "$rc" = 78 ] || return 0
+  echo "refusing: nothing was installed or changed. Run bin/setup first, then bin/install-service again."
+  exit 1
+}
+
+# --- Linux: systemd user unit. The macOS (launchd) code below is untouched by this branch.
+
+# data/config.env may hold a database password (TKT-120, ADR-0010 §1), so a new one is created with mode 600.
+# An existing file is left exactly as it is (the server warns at startup if it holds a password and is readable
+# by others). As root, it is created as the owner: the service runs as the owner and reads it.
+ensure_config_env() {
+  local f="$DIR/data/config.env"
+  if [ "$(id -u)" = 0 ] && [ -n "${OWNER:-}" ]; then
+    sudo -u "$OWNER" sh -c 'umask 077; [ -e "$1" ] || : > "$1"' _ "$f"
+  else
+    (umask 077; [ -e "$f" ] || : > "$f")
+  fi
+}
+
+# TKT-122: hints for a service on an external database (docs/operations/postgres.md). Prints only; changes nothing.
+# Settings and secrets belong in data/config.env (mode 600) or a password file, never in the unit or plist.
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+config_env_hints() {
+  local f="$DIR/data/config.env" mode pwfile
+  [ -f "$f" ] || return 0
+  # KEY=VALUE lines of config.env, any of the three prefixes, quotes stripped (as the server reads them).
+  setting() { sed -nE "s/^[[:space:]]*(LESTO|BATON|TICKETING)_$1[[:space:]]*=[[:space:]]*['\"]?([^'\"]*)['\"]?[[:space:]]*$/\2/p" "$f" | head -1; }
+  if setting DATABASE_URL | grep -qiE '^postgres' || setting DB_TYPE | grep -qiE '^postgres'; then
+    echo "note: config.env names a PostgreSQL database. The service binds its port first and keeps retrying while"
+    echo "      the database is unreachable (health: database.reachable=false). See docs/operations/postgres.md"
+  fi
+  mode="$(file_mode "$f")"
+  if [ -n "$(setting DB_PASSWORD)" ] || setting DATABASE_URL | grep -qE '://[^/@:]*:[^/@]+@'; then
+    case "$mode" in *00) ;; *) echo "warning: $f holds a database password and is readable by others (mode $mode): chmod 600 $f" ;; esac
+  fi
+  pwfile="$(setting DB_PASSWORD_FILE)"
+  pwfile="${pwfile/#\~/$HOME}"
+  if [ -n "$pwfile" ]; then
+    if [ ! -r "$pwfile" ]; then
+      echo "warning: LESTO_DB_PASSWORD_FILE ($pwfile) is not readable here; the service will refuse to start"
+    else
+      mode="$(file_mode "$pwfile")"
+      case "$mode" in *00) ;; *) echo "warning: $pwfile is readable by others (mode $mode): chmod 600 $pwfile" ;; esac
+    fi
+  fi
+  return 0
+}
+
+systemd_unit() {
+  local d="${DIR//%/%%}"  # systemd expands %-specifiers; a literal % must be doubled
+  cat <<UNIT_EOF
+# Lesto, written by bin/install-service. Settings belong in $d/data/config.env, not here.
+[Unit]
+Description=Lesto ticket tracker
+Documentation=file://$d/README.md
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=$d
+ExecStart="$d/bin/start"
+Environment=PYTHONUNBUFFERED=1
+Restart=always
+RestartSec=5
+# Exit code 2 = a setting Lesto refuses to run with (e.g. a non-loopback LESTO_HOST, TKT-57): don't loop on it.
+RestartPreventExitStatus=2
+TimeoutStopSec=30
+# Same log file as under launchd; the server rotates it itself at 5 MB (TKT-10).
+StandardOutput=append:$d/data/logs/server.log
+StandardError=append:$d/data/logs/server.log
+
+[Install]
+WantedBy=default.target
+UNIT_EOF
+}
+
+install_linux() {
+  local units="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  local file me UNIT="$UNIT_NEW" other=""
+  # an install that already exists keeps its name (TKT-240); the new name wins if both are there
+  if [ ! -f "$units/$UNIT_NEW" ] && [ -f "$units/$UNIT_OLD" ]; then UNIT="$UNIT_OLD"; fi
+  if [ "$UNIT" = "$UNIT_NEW" ] && [ -f "$units/$UNIT_OLD" ]; then other="$UNIT_OLD"; fi
+  file="$units/$UNIT"
+  me="$(id -un)"
+  if [ "${1:-}" = --print ]; then systemd_unit; return; fi
+  if [ "$(id -u)" = 0 ]; then
+    echo "run this as the user Lesto should run as, without sudo: it installs a systemd user unit"; exit 1
+  fi
+  command -v systemctl >/dev/null || { echo "systemctl not found: this installer needs systemd"; exit 1; }
+  case "${1:-}" in
+    --uninstall)
+      guard_other_checkout "$file"
+      [ -z "$other" ] || guard_other_checkout "$units/$other"
+      for u in "$UNIT" $other; do
+        systemctl --user disable --now "$u" 2>/dev/null || true
+        rm -f "$units/$u"
+      done
+      systemctl --user daemon-reload
+      echo "uninstalled" ;;
+    --status)
+      systemctl --user status "$UNIT" --no-pager ;;
+    "")
+      # One launcher only (TKT-5): a system-wide unit would fight the user unit for the port.
+      for d in /etc/systemd/system /lib/systemd/system /usr/lib/systemd/system; do
+        for f in "$d/$UNIT_NEW" "$d/$UNIT_OLD"; do
+          if [ -f "$f" ]; then
+            echo "A system unit ($f) is installed; a user unit would fight it for the port. Remove it first."; exit 1
+          fi
+        done
+      done
+      guard_other_checkout "$file"
+      [ -z "$other" ] || guard_other_checkout "$units/$other"
+      require_runtime
+      if [ -n "$other" ]; then   # one launcher only (TKT-5)
+        systemctl --user disable --now "$other" 2>/dev/null || true
+        rm -f "$units/$other"
+      fi
+      mkdir -p "$DIR/data/logs" "$DIR/data/backups" "$units"
+      ensure_config_env
+      config_env_hints
+      systemd_unit > "$file.tmp"
+      mv "$file.tmp" "$file"   # same path every time: installing twice still leaves one unit
+      systemctl --user daemon-reload
+      systemctl --user enable "$UNIT"
+      systemctl --user restart "$UNIT"   # starts it, or picks up a changed unit on a re-install
+      echo "installed user unit $file"
+      echo "logs: $DIR/data/logs/server.log   status: bin/install-service --status   restart: bin/restart"
+      if [ "$(loginctl show-user "$me" -p Linger --value 2>/dev/null || true)" != yes ]; then
+        echo "note: it starts when you log in and stops when you log out. To keep it running and start it at boot: sudo loginctl enable-linger $me"
+      fi ;;
+    *)
+      echo "$USAGE_LINUX"; exit 2 ;;
+  esac
+}
+
+case "$PLATFORM" in
+  Linux|linux) install_linux "$ACTION"; exit 0 ;;
+esac
+
+# macOS: check the argument before anything else runs (TKT-176: `--help` used to fall through to install).
+case "$ACTION" in
+  ""|--print|--uninstall|--system) ;;
+  *) echo "$USAGE_MAC"; exit 2 ;;
+esac
+
+# --- macOS: launchd
+OWNER="$(stat -c %U "$DIR" 2>/dev/null || stat -f %Su "$DIR")"   # GNU (tests on Linux), then BSD
+# An install that already exists, as agent or daemon, keeps its label (TKT-240); the new one wins if both exist.
+# OLD_LABELS are removed by an install: the pre-rename com.ticketing.server, and com.baton.server next to the new one.
+installed_as() {
+  [ -f "$HOME/Library/LaunchAgents/$1.plist" ] || [ -f "$TEST_ROOT/Users/$OWNER/Library/LaunchAgents/$1.plist" ] \
+    || [ -f "$DAEMONS/$1.plist" ]
+}
+LABEL="$LABEL_NEW"
+OLD_LABELS="com.ticketing.server"
+if ! installed_as "$LABEL_NEW"; then
+  if installed_as "$LABEL_OLD" || installed_as com.ticketing.server; then LABEL="$LABEL_OLD"; fi
+elif installed_as "$LABEL_OLD"; then
+  OLD_LABELS="$LABEL_OLD $OLD_LABELS"
+fi
+PORT="${LESTO_PORT:-${BATON_PORT:-${TICKETING_PORT:-7777}}}"
+
+plist() {
+cat <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key><array><string>$DIR/bin/start</string></array>
+  <key>WorkingDirectory</key><string>$DIR</string>
+  $1
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>5</integer>
+  <key>StandardOutPath</key><string>$DIR/data/logs/server.log</string>
+  <key>StandardErrorPath</key><string>$DIR/data/logs/server.log</string>
+</dict></plist>
+PL
+}
+
+# Stop + remove a service by label in a launchd domain ("system" or "gui/<uid>").
+remove_service() {
+  local domain="$1" label="$2" file="$3"
+  launchctl bootout "$domain/$label" 2>/dev/null || true
+  rm -f "$file"
+}
+
+wait_port_free() {
+  for _ in $(seq 1 20); do
+    lsof -tiTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "warning: port $PORT still busy; the new service will retry on its own"
+}
+
+if [ "$ACTION" = --print ]; then plist ""; exit 0; fi  # the LaunchAgent plist, nothing installed
+
+OWNER_AGENTS="$TEST_ROOT/Users/$OWNER/Library/LaunchAgents"
+
+# TKT-176: before anything is created or stopped, check every plist this action would replace or remove, under
+# every label (the pre-rename ones too). Another checkout's, or one whose checkout can't be read: exit 2.
+for l in $LABEL $OLD_LABELS; do
+  case "$ACTION" in
+    "")          guard_other_checkout "$HOME/Library/LaunchAgents/$l.plist" ;;
+    --uninstall) guard_other_checkout "$HOME/Library/LaunchAgents/$l.plist"
+                 guard_other_checkout "$DAEMONS/$l.plist" ;;
+    --system)    guard_other_checkout "$DAEMONS/$l.plist"
+                 guard_other_checkout "$OWNER_AGENTS/$l.plist" ;;
+  esac
+done
+case "$ACTION" in
+  "")
+    for l in $LABEL $OLD_LABELS; do
+      if [ -f "$DAEMONS/$l.plist" ]; then
+        echo "A system daemon ($l) is installed; a user agent would fight it for the port."
+        echo "To restart the server use: bin/restart. To upgrade the daemon: sudo bin/install-service --system"
+        exit 1
+      fi
+    done ;;
+  --system)
+    [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; } ;;
+esac
+[ "$ACTION" = --uninstall ] || require_runtime
+
+# Create data dirs as the owner (not root): the service runs as $OWNER and must be able to write here.
+if [ "$(id -u)" = 0 ]; then
+  sudo -u "$OWNER" mkdir -p "$DIR/data/logs" "$DIR/data/backups"
+  chown -R "$OWNER" "$DIR/data"
+else
+  mkdir -p "$DIR/data/logs" "$DIR/data/backups"
+fi
+[ "$ACTION" = --uninstall ] || ensure_config_env
+[ "$ACTION" = --uninstall ] || config_env_hints
+
+case "$ACTION" in
+  --uninstall)
+    for l in $LABEL $OLD_LABELS; do
+      remove_service "gui/$(id -u)" "$l" "$HOME/Library/LaunchAgents/$l.plist"
+      if [ -f "$DAEMONS/$l.plist" ]; then
+        sudo launchctl bootout "system/$l" 2>/dev/null || true
+        sudo rm -f "$DAEMONS/$l.plist"
+      fi
+    done
+    echo "uninstalled" ;;
+  --system)
+    UID_OWNER=$(id -u "$OWNER")
+    # remove per-user agents and the pre-rename daemon so only one instance ever runs
+    for l in $LABEL $OLD_LABELS; do
+      remove_service "gui/$UID_OWNER" "$l" "$OWNER_AGENTS/$l.plist"
+    done
+    for l in $OLD_LABELS; do
+      if [ -f "$DAEMONS/$l.plist" ]; then
+        remove_service system "$l" "$DAEMONS/$l.plist"
+        echo "removed old service $l"
+      fi
+    done
+    P=$DAEMONS/$LABEL.plist
+    plist "<key>UserName</key><string>$OWNER</string>" > "$P"
+    chown root:wheel "$P"; chmod 644 "$P"
+    launchctl bootout "system/$LABEL" 2>/dev/null || true
+    wait_port_free
+    launchctl bootstrap system "$P"
+    pmset -a autorestart 1 && echo "enabled: auto power-on after power failure (pmset autorestart 1)"
+    echo "installed system daemon $P (runs $DIR as $OWNER at boot)" ;;
+  *)
+    for l in $OLD_LABELS; do remove_service "gui/$(id -u)" "$l" "$HOME/Library/LaunchAgents/$l.plist"; done
+    P="$HOME/Library/LaunchAgents/$LABEL.plist"
+    mkdir -p "$HOME/Library/LaunchAgents"
+    plist "" > "$P"
+    launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+    wait_port_free
+    launchctl bootstrap "gui/$(id -u)" "$P"
+    echo "installed user agent $P"
+    echo "tip: for boot-without-login + auto power-on after outage: sudo $DIR/bin/install-service --system" ;;
+esac

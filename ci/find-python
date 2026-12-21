@@ -1,0 +1,22 @@
+#!/bin/sh
+# Print the path of CPython X.Y for a CI step: ci/find-python 3.13. It tries the usual fixed install locations
+# first (Homebrew on Apple silicon, Homebrew on Intel or python.org, MacPorts), then python3.N from PATH.
+case "${1:-}" in
+  3.[0-9]|3.[0-9][0-9]) ;;
+  *) echo "usage: ci/find-python 3.N" >&2; exit 2 ;;
+esac
+want=$1
+is_it() { [ -x "$1" ] && "$1" -I -c "import sys; sys.exit('%d.%d' % sys.version_info[:2] != '$want')" 2>/dev/null; }
+for p in "/opt/homebrew/bin/python$1" "/usr/local/bin/python$1" "/opt/local/bin/python$1"; do
+  if is_it "$p"; then
+    echo "$p"
+    exit 0
+  fi
+done
+p=$(command -v "python$1" 2>/dev/null || true)
+if [ -n "$p" ] && is_it "$p"; then
+  echo "$p"
+  exit 0
+fi
+echo "ci/find-python: no Python $1 in /opt/homebrew/bin, /usr/local/bin, /opt/local/bin or on PATH" >&2
+exit 1

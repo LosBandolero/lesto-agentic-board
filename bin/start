@@ -1,0 +1,32 @@
+#!/bin/bash
+# Run the server in the foreground (launchd and the systemd unit use this too, so they pick up .venv
+# without being reinstalled). Never installs anything: a boot with no network must still work.
+PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"  # launchd's PATH only reaches Apple's old python3
+cd "$(dirname "$0")/.." || exit 1
+
+# The checkout's .venv (bin/setup) when its python runs; otherwise the system python3.
+PY=python3
+if [ -e .venv ] || [ -L .venv/bin/python ]; then
+  if [ -x .venv/bin/python ] && .venv/bin/python -I -c '' 2>/dev/null; then
+    PY=.venv/bin/python
+  else
+    echo "lesto: warning: .venv/bin/python does not run (Python upgraded or removed?); trying $(command -v python3). Run bin/setup to rebuild .venv." >&2
+  fi
+fi
+
+# Before the port is bound: does the server need third-party packages this python can't import?
+# (requirements/server-imports.txt; empty = stdlib-only server, always passes.) Exit 78 = refuse.
+# Any other failure of the check itself is only a warning, so a bug in it can't take the board down.
+if [ -f bin/runtime_env.py ]; then
+  "$PY" -I bin/runtime_env.py check --quiet
+  rc=$?
+  if [ "$rc" = 78 ]; then
+    # Under launchd (KeepAlive, 5 s throttle) wait before exiting, so it retries about once a minute and
+    # server.log gets one line a minute, not every 5 s. Exit 2: systemd's RestartPreventExitStatus=2 stops.
+    [ -t 2 ] || sleep "${LESTO_START_FAIL_DELAY:-${BATON_START_FAIL_DELAY:-60}}"
+    exit 2
+  elif [ "$rc" != 0 ]; then
+    echo "lesto: warning: the runtime check failed with exit $rc; starting anyway" >&2
+  fi
+fi
+exec "$PY" -u server.py

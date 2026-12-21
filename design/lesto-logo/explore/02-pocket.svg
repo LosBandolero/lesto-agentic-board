@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Pocket: an L with a round inner corner cradling the work item</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <path d="M8 6h14v28a8 8 0 0 0 8 8h28v14H30A22 22 0 0 1 8 34z" fill="#edece8"/><circle cx="40" cy="24" r="10" fill="#ffb224"/>
+</svg>

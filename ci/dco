@@ -1,0 +1,44 @@
+#!/bin/sh
+# The sign-off check of the checked-out commit (TKT-144, TKT-217, TKT-220): always BASELINE..HEAD, where BASELINE
+# is the one full sha in ci/dco-baseline. The range is the same on main and on a branch, for a first run and a
+# re-run, so a push of several commits straight to main is checked whole, and nothing from Foreman or the
+# environment can change it. The history up to the baseline was checked when the baseline was set.
+# It refuses, rather than check less, when the baseline can't be trusted: the file missing or not exactly one
+# 40-hex sha, the sha not a commit here, not an ancestor of HEAD, or not an ancestor of main (origin/main, else
+# main: so a branch can't move the baseline onto its own commits), a shallow clone, or an empty range.
+# An unsigned commit that reaches main after the baseline fails every later run until a reviewed commit moves
+# ci/dco-baseline past it.
+set -eu
+cd "$(dirname "$0")/.."
+# An author whose unsigned commits only warn (empty: nobody).
+WARN_ONLY=
+FILE=ci/dco-baseline
+die() { echo "ci/dco: $*" >&2; exit 1; }
+
+[ -f "$FILE" ] || die "$FILE is missing: it must hold the full sha the check starts from"
+BASELINE=$(cat "$FILE")
+# The characters are listed because a range like a-f also matches A-F in some locales.
+case "$BASELINE" in
+  ''|*[!0123456789abcdef]*) die "$FILE must hold exactly one full 40-hex sha (lower case) and nothing else" ;;
+esac
+[ "${#BASELINE}" -eq 40 ] || die "$FILE must hold exactly one full 40-hex sha (lower case) and nothing else"
+[ "$(git rev-parse --is-shallow-repository)" = false ] \
+  || die "this is a shallow clone, so the history back to the baseline isn't here (git fetch --unshallow)"
+git rev-parse --verify --quiet "$BASELINE^{commit}" >/dev/null \
+  || die "the baseline $BASELINE is not a commit in this repository"
+git merge-base --is-ancestor "$BASELINE" HEAD \
+  || die "the baseline $BASELINE is not an ancestor of HEAD, so $BASELINE..HEAD would skip commits"
+MAIN=
+for b in origin/main main; do
+  if git rev-parse --verify --quiet "$b^{commit}" >/dev/null; then MAIN=$b; break; fi
+done
+[ -n "$MAIN" ] || die "neither origin/main nor main exists here, so the baseline can't be checked against main"
+git merge-base --is-ancestor "$BASELINE" "$MAIN" \
+  || die "the baseline $BASELINE is not an ancestor of $MAIN: it must be a commit already on main"
+RANGE="$BASELINE..HEAD"
+# On main the commits can't be rewritten, so the fix text differs; the range does not.
+if git merge-base --is-ancestor HEAD "$MAIN"; then set -- --on-main; else set --; fi
+count=$(git rev-list --count "$RANGE")
+echo "ci/dco: checking $RANGE ($count commit(s))"
+[ "$count" -gt 0 ] || die "the range $RANGE is empty, so nothing would be checked"
+exec bin/dco-check ${WARN_ONLY:+--warn-only-author "$WARN_ONLY"} "$@" "$RANGE"

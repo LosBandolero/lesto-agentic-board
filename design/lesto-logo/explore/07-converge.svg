@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="256" height="256">
+  <title>Converge: three lanes merging into one direction</title>
+  <rect width="64" height="64" fill="#0b0b0c"/>
+  <g fill="none" stroke="#edece8" stroke-width="7" stroke-linecap="round"><path d="M6 12C28 12 30 32 58 32"/><path d="M6 52C28 52 30 32 58 32"/><path d="M6 32H58" stroke="#ffb224"/></g>
+</svg>

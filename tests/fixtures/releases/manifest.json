@@ -1,0 +1,2589 @@
+{
+ "fixtures": [
+  {
+   "file": "v0.1.0.db",
+   "release": "v0.1.0",
+   "commit": "fcd51b90e46652d180d3b3dfbd144e0ad50c974e",
+   "db_name": "baton.db",
+   "revision": null,
+   "rows": {
+    "projects": 3,
+    "tickets": 7,
+    "comments": 7,
+    "history": 28,
+    "links": 3,
+    "releases": 2,
+    "workflows": 2
+   },
+   "dump": {
+    "workflows": {
+     "Default": [
+      [
+       "backlog",
+       "Backlog",
+       "waiting"
+      ],
+      [
+       "in_progress",
+       "In Progress",
+       "active"
+      ],
+      [
+       "in_review",
+       "In Review",
+       "active"
+      ],
+      [
+       "in_test",
+       "In Test",
+       "active"
+      ],
+      [
+       "done",
+       "Done",
+       "ready"
+      ],
+      [
+       "released",
+       "Released",
+       "released"
+      ]
+     ],
+     "Ship it": [
+      [
+       "queued",
+       "Queued",
+       "waiting"
+      ],
+      [
+       "building",
+       "Building",
+       "active"
+      ],
+      [
+       "ready_to_ship",
+       "Ready to ship",
+       "ready"
+      ],
+      [
+       "shipped",
+       "Shipped",
+       "released"
+      ]
+     ]
+    },
+    "projects": {
+     "OLD": {
+      "name": "Old project",
+      "description": "",
+      "archived": true,
+      "workflow": "Default",
+      "releases": []
+     },
+     "SHP": {
+      "name": "Shipping",
+      "description": "custom workflow",
+      "archived": false,
+      "workflow": "Ship it",
+      "releases": [
+       [
+        "2026.11",
+        1,
+        "upgrade-test"
+       ]
+      ]
+     },
+     "UP": {
+      "name": "Upgrade path",
+      "description": "default workflow",
+      "archived": false,
+      "workflow": "Default",
+      "releases": [
+       [
+        "v1.0",
+        2,
+        "upgrade-test"
+       ]
+      ]
+     }
+    },
+    "tickets": {
+     "OLD-1": {
+      "key": "OLD-1",
+      "project": "OLD",
+      "title": "Leftover",
+      "description": "",
+      "status": "backlog",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "SHP-1": {
+      "key": "SHP-1",
+      "project": "SHP",
+      "title": "Build the box",
+      "description": "",
+      "status": "shipped",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": "2026.11",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "queued",
+        "building",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "building",
+        "ready_to_ship",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "ready_to_ship",
+        "shipped",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "release",
+        null,
+        "2026.11",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "SHP-2": {
+      "key": "SHP-2",
+      "project": "SHP",
+      "title": "Blocked across projects",
+      "description": "",
+      "status": "queued",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [
+       "SHP-1",
+       "UP-3"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Waiting on UP-3",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "SHP-1, UP-3",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "UP-1": {
+      "key": "UP-1",
+      "project": "UP",
+      "title": "Epic: survive upgrades",
+      "description": "",
+      "status": "backlog",
+      "type": "epic",
+      "priority": "high",
+      "assignee": "",
+      "labels": [
+       "M1",
+       "qa"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [],
+      "children": [
+       "UP-2",
+       "UP-3"
+      ],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "labels",
+        "[\"M1\", \"quality\"]",
+        "[\"M1\", \"qa\"]",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "UP-2": {
+      "key": "UP-2",
+      "project": "UP",
+      "title": "Story with a parent",
+      "description": "edited",
+      "status": "released",
+      "type": "story",
+      "priority": "low",
+      "assignee": "ruth",
+      "labels": [
+       "qa"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [
+       "UP-3"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "First comment",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "upgrade-test",
+        "Multi-line\ncomment with a [link](https://example.com) and émoji 🚀",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "upgrade-test",
+        "picked up",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_progress",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "description",
+        null,
+        "(edited)",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "assignee",
+        "kenji",
+        "ruth",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "priority",
+        "medium",
+        "low",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "in_progress",
+        "done",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\"]",
+        "[\"qa\"]",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "UP-3": {
+      "key": "UP-3",
+      "project": "UP",
+      "title": "Bug blocked by the story",
+      "description": "",
+      "status": "in_review",
+      "type": "bug",
+      "priority": "highest",
+      "assignee": "",
+      "labels": [
+       "qa",
+       "regression"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [
+       "UP-2"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Repro: `curl -X POST /api` -> 500",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "UP-2",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "labels",
+        "[]",
+        "[\"quality\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_review",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\", \"regression\"]",
+        "[\"qa\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     },
+     "UP-5": {
+      "key": "UP-5",
+      "project": "UP",
+      "title": "Task: ünïcödé ✓ 日本語",
+      "description": "",
+      "status": "released",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [
+       "i18n"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:01:52+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "done",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-12T01:01:52+00:00"
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "file": "v0.2.0.db",
+   "release": "v0.2.0",
+   "commit": "db1949245ec98b7a89bff011bac0cc099dfe0539",
+   "db_name": "baton.db",
+   "revision": "0004_api_v1",
+   "rows": {
+    "projects": 3,
+    "tickets": 7,
+    "comments": 7,
+    "history": 28,
+    "links": 3,
+    "releases": 2,
+    "workflows": 2
+   },
+   "dump": {
+    "workflows": {
+     "Default": [
+      [
+       "backlog",
+       "Backlog",
+       "waiting"
+      ],
+      [
+       "in_progress",
+       "In Progress",
+       "active"
+      ],
+      [
+       "in_review",
+       "In Review",
+       "active"
+      ],
+      [
+       "in_test",
+       "In Test",
+       "active"
+      ],
+      [
+       "done",
+       "Done",
+       "ready"
+      ],
+      [
+       "released",
+       "Released",
+       "released"
+      ]
+     ],
+     "Ship it": [
+      [
+       "queued",
+       "Queued",
+       "waiting"
+      ],
+      [
+       "building",
+       "Building",
+       "active"
+      ],
+      [
+       "ready_to_ship",
+       "Ready to ship",
+       "ready"
+      ],
+      [
+       "shipped",
+       "Shipped",
+       "released"
+      ]
+     ]
+    },
+    "projects": {
+     "OLD": {
+      "name": "Old project",
+      "description": "",
+      "archived": true,
+      "workflow": "Default",
+      "releases": []
+     },
+     "SHP": {
+      "name": "Shipping",
+      "description": "custom workflow",
+      "archived": false,
+      "workflow": "Ship it",
+      "releases": [
+       [
+        "2026.11",
+        1,
+        "upgrade-test"
+       ]
+      ]
+     },
+     "UP": {
+      "name": "Upgrade path",
+      "description": "default workflow",
+      "archived": false,
+      "workflow": "Default",
+      "releases": [
+       [
+        "v1.0",
+        2,
+        "upgrade-test"
+       ]
+      ]
+     }
+    },
+    "tickets": {
+     "OLD-1": {
+      "key": "OLD-1",
+      "project": "OLD",
+      "title": "Leftover",
+      "description": "",
+      "status": "backlog",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "SHP-1": {
+      "key": "SHP-1",
+      "project": "SHP",
+      "title": "Build the box",
+      "description": "",
+      "status": "shipped",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": "2026.11",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "queued",
+        "building",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "building",
+        "ready_to_ship",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "ready_to_ship",
+        "shipped",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "release",
+        null,
+        "2026.11",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "SHP-2": {
+      "key": "SHP-2",
+      "project": "SHP",
+      "title": "Blocked across projects",
+      "description": "",
+      "status": "queued",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [
+       "SHP-1",
+       "UP-3"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Waiting on UP-3",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "SHP-1, UP-3",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "UP-1": {
+      "key": "UP-1",
+      "project": "UP",
+      "title": "Epic: survive upgrades",
+      "description": "",
+      "status": "backlog",
+      "type": "epic",
+      "priority": "high",
+      "assignee": "",
+      "labels": [
+       "M1",
+       "qa"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [],
+      "children": [
+       "UP-2",
+       "UP-3"
+      ],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "labels",
+        "[\"M1\", \"quality\"]",
+        "[\"M1\", \"qa\"]",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "UP-2": {
+      "key": "UP-2",
+      "project": "UP",
+      "title": "Story with a parent",
+      "description": "edited",
+      "status": "released",
+      "type": "story",
+      "priority": "low",
+      "assignee": "ruth",
+      "labels": [
+       "qa"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [
+       "UP-3"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "First comment",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "upgrade-test",
+        "Multi-line\ncomment with a [link](https://example.com) and émoji 🚀",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "upgrade-test",
+        "picked up",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_progress",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "description",
+        null,
+        "(edited)",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "assignee",
+        "kenji",
+        "ruth",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "priority",
+        "medium",
+        "low",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "in_progress",
+        "done",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\"]",
+        "[\"qa\"]",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "UP-3": {
+      "key": "UP-3",
+      "project": "UP",
+      "title": "Bug blocked by the story",
+      "description": "",
+      "status": "in_review",
+      "type": "bug",
+      "priority": "highest",
+      "assignee": "",
+      "labels": [
+       "qa",
+       "regression"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [
+       "UP-2"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Repro: `curl -X POST /api` -> 500",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "UP-2",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "labels",
+        "[]",
+        "[\"quality\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_review",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\", \"regression\"]",
+        "[\"qa\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     },
+     "UP-5": {
+      "key": "UP-5",
+      "project": "UP",
+      "title": "Task: ünïcödé ✓ 日本語",
+      "description": "",
+      "status": "released",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [
+       "i18n"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-13T12:56:22+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "done",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-13T12:56:22+00:00"
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "file": "0004_api_v1.db",
+   "release": null,
+   "commit": "56da3afe5c70031788c8ea8bbd2e707867c37ba9",
+   "db_name": "lesto.db",
+   "revision": "0004_api_v1",
+   "rows": {
+    "projects": 3,
+    "tickets": 7,
+    "comments": 7,
+    "history": 28,
+    "links": 3,
+    "releases": 2,
+    "workflows": 2
+   },
+   "dump": {
+    "workflows": {
+     "Default": [
+      [
+       "backlog",
+       "Backlog",
+       "waiting"
+      ],
+      [
+       "in_progress",
+       "In Progress",
+       "active"
+      ],
+      [
+       "in_review",
+       "In Review",
+       "active"
+      ],
+      [
+       "in_test",
+       "In Test",
+       "active"
+      ],
+      [
+       "done",
+       "Done",
+       "ready"
+      ],
+      [
+       "released",
+       "Released",
+       "released"
+      ]
+     ],
+     "Ship it": [
+      [
+       "queued",
+       "Queued",
+       "waiting"
+      ],
+      [
+       "building",
+       "Building",
+       "active"
+      ],
+      [
+       "ready_to_ship",
+       "Ready to ship",
+       "ready"
+      ],
+      [
+       "shipped",
+       "Shipped",
+       "released"
+      ]
+     ]
+    },
+    "projects": {
+     "OLD": {
+      "name": "Old project",
+      "description": "",
+      "archived": true,
+      "workflow": "Default",
+      "releases": []
+     },
+     "SHP": {
+      "name": "Shipping",
+      "description": "custom workflow",
+      "archived": false,
+      "workflow": "Ship it",
+      "releases": [
+       [
+        "2026.11",
+        1,
+        "upgrade-test"
+       ]
+      ]
+     },
+     "UP": {
+      "name": "Upgrade path",
+      "description": "default workflow",
+      "archived": false,
+      "workflow": "Default",
+      "releases": [
+       [
+        "v1.0",
+        2,
+        "upgrade-test"
+       ]
+      ]
+     }
+    },
+    "tickets": {
+     "OLD-1": {
+      "key": "OLD-1",
+      "project": "OLD",
+      "title": "Leftover",
+      "description": "",
+      "status": "backlog",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "SHP-1": {
+      "key": "SHP-1",
+      "project": "SHP",
+      "title": "Build the box",
+      "description": "",
+      "status": "shipped",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": "2026.11",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "queued",
+        "building",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "building",
+        "ready_to_ship",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "ready_to_ship",
+        "shipped",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "release",
+        null,
+        "2026.11",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "SHP-2": {
+      "key": "SHP-2",
+      "project": "SHP",
+      "title": "Blocked across projects",
+      "description": "",
+      "status": "queued",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [
+       "SHP-1",
+       "UP-3"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Waiting on UP-3",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "SHP-1, UP-3",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "UP-1": {
+      "key": "UP-1",
+      "project": "UP",
+      "title": "Epic: survive upgrades",
+      "description": "",
+      "status": "backlog",
+      "type": "epic",
+      "priority": "high",
+      "assignee": "",
+      "labels": [
+       "M1",
+       "qa"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [],
+      "children": [
+       "UP-2",
+       "UP-3"
+      ],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "labels",
+        "[\"M1\", \"quality\"]",
+        "[\"M1\", \"qa\"]",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "UP-2": {
+      "key": "UP-2",
+      "project": "UP",
+      "title": "Story with a parent",
+      "description": "edited",
+      "status": "released",
+      "type": "story",
+      "priority": "low",
+      "assignee": "ruth",
+      "labels": [
+       "qa"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [
+       "UP-3"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "First comment",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "upgrade-test",
+        "Multi-line\ncomment with a [link](https://example.com) and émoji 🚀",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "upgrade-test",
+        "picked up",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_progress",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "description",
+        null,
+        "(edited)",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "assignee",
+        "kenji",
+        "ruth",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "priority",
+        "medium",
+        "low",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "in_progress",
+        "done",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\"]",
+        "[\"qa\"]",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "UP-3": {
+      "key": "UP-3",
+      "project": "UP",
+      "title": "Bug blocked by the story",
+      "description": "",
+      "status": "in_review",
+      "type": "bug",
+      "priority": "highest",
+      "assignee": "",
+      "labels": [
+       "qa",
+       "regression"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [
+       "UP-2"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Repro: `curl -X POST /api` -> 500",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "UP-2",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "labels",
+        "[]",
+        "[\"quality\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_review",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\", \"regression\"]",
+        "[\"qa\", \"regression\"]",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     },
+     "UP-5": {
+      "key": "UP-5",
+      "project": "UP",
+      "title": "Task: ünïcödé ✓ 日本語",
+      "description": "",
+      "status": "released",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [
+       "i18n"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-11-12T01:02:02+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "done",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-11-12T01:02:02+00:00"
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "file": "0005_people_notifications.db",
+   "release": null,
+   "commit": "bbedaf1d0fc26d8e60b44f5ed365fc3bd0961beb",
+   "db_name": "lesto.db",
+   "revision": "0005_people_notifications",
+   "rows": {
+    "projects": 3,
+    "tickets": 7,
+    "comments": 7,
+    "history": 28,
+    "links": 3,
+    "releases": 2,
+    "workflows": 2
+   },
+   "dump": {
+    "workflows": {
+     "Default": [
+      [
+       "backlog",
+       "Backlog",
+       "waiting"
+      ],
+      [
+       "in_progress",
+       "In Progress",
+       "active"
+      ],
+      [
+       "in_review",
+       "In Review",
+       "active"
+      ],
+      [
+       "in_test",
+       "In Test",
+       "active"
+      ],
+      [
+       "done",
+       "Done",
+       "ready"
+      ],
+      [
+       "released",
+       "Released",
+       "released"
+      ]
+     ],
+     "Ship it": [
+      [
+       "queued",
+       "Queued",
+       "waiting"
+      ],
+      [
+       "building",
+       "Building",
+       "active"
+      ],
+      [
+       "ready_to_ship",
+       "Ready to ship",
+       "ready"
+      ],
+      [
+       "shipped",
+       "Shipped",
+       "released"
+      ]
+     ]
+    },
+    "projects": {
+     "OLD": {
+      "name": "Old project",
+      "description": "",
+      "archived": true,
+      "workflow": "Default",
+      "releases": []
+     },
+     "SHP": {
+      "name": "Shipping",
+      "description": "custom workflow",
+      "archived": false,
+      "workflow": "Ship it",
+      "releases": [
+       [
+        "2026.11",
+        1,
+        "upgrade-test"
+       ]
+      ]
+     },
+     "UP": {
+      "name": "Upgrade path",
+      "description": "default workflow",
+      "archived": false,
+      "workflow": "Default",
+      "releases": [
+       [
+        "v1.0",
+        2,
+        "upgrade-test"
+       ]
+      ]
+     }
+    },
+    "tickets": {
+     "OLD-1": {
+      "key": "OLD-1",
+      "project": "OLD",
+      "title": "Leftover",
+      "description": "",
+      "status": "backlog",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "SHP-1": {
+      "key": "SHP-1",
+      "project": "SHP",
+      "title": "Build the box",
+      "description": "",
+      "status": "shipped",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": "2026.11",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "queued",
+        "building",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "building",
+        "ready_to_ship",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "ready_to_ship",
+        "shipped",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "release",
+        null,
+        "2026.11",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "SHP-2": {
+      "key": "SHP-2",
+      "project": "SHP",
+      "title": "Blocked across projects",
+      "description": "",
+      "status": "queued",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [
+       "SHP-1",
+       "UP-3"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Waiting on UP-3",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "SHP-1, UP-3",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "UP-1": {
+      "key": "UP-1",
+      "project": "UP",
+      "title": "Epic: survive upgrades",
+      "description": "",
+      "status": "backlog",
+      "type": "epic",
+      "priority": "high",
+      "assignee": "",
+      "labels": [
+       "M1",
+       "qa"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [],
+      "children": [
+       "UP-2",
+       "UP-3"
+      ],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "labels",
+        "[\"M1\", \"quality\"]",
+        "[\"M1\", \"qa\"]",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "UP-2": {
+      "key": "UP-2",
+      "project": "UP",
+      "title": "Story with a parent",
+      "description": "edited",
+      "status": "released",
+      "type": "story",
+      "priority": "low",
+      "assignee": "ruth",
+      "labels": [
+       "qa"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [
+       "UP-3"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "First comment",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "upgrade-test",
+        "Multi-line\ncomment with a [link](https://example.com) and émoji 🚀",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "upgrade-test",
+        "picked up",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_progress",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "description",
+        null,
+        "(edited)",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "assignee",
+        "kenji",
+        "ruth",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "priority",
+        "medium",
+        "low",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "in_progress",
+        "done",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\"]",
+        "[\"qa\"]",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "UP-3": {
+      "key": "UP-3",
+      "project": "UP",
+      "title": "Bug blocked by the story",
+      "description": "",
+      "status": "in_review",
+      "type": "bug",
+      "priority": "highest",
+      "assignee": "",
+      "labels": [
+       "qa",
+       "regression"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [
+       "UP-2"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Repro: `curl -X POST /api` -> 500",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "UP-2",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "labels",
+        "[]",
+        "[\"quality\", \"regression\"]",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_review",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\", \"regression\"]",
+        "[\"qa\", \"regression\"]",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     },
+     "UP-5": {
+      "key": "UP-5",
+      "project": "UP",
+      "title": "Task: ünïcödé ✓ 日本語",
+      "description": "",
+      "status": "released",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [
+       "i18n"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-15T12:12:30+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "done",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-12-15T12:12:30+00:00"
+       ]
+      ]
+     }
+    }
+   }
+  },
+  {
+   "file": "0006_accounts.db",
+   "release": null,
+   "commit": "32ddbd2549369c4a26efde12d164a80504d4ad74",
+   "db_name": "lesto.db",
+   "revision": "0006_accounts",
+   "rows": {
+    "projects": 3,
+    "tickets": 7,
+    "comments": 7,
+    "history": 28,
+    "links": 3,
+    "releases": 2,
+    "workflows": 2
+   },
+   "dump": {
+    "workflows": {
+     "Default": [
+      [
+       "backlog",
+       "Backlog",
+       "waiting"
+      ],
+      [
+       "in_progress",
+       "In Progress",
+       "active"
+      ],
+      [
+       "in_review",
+       "In Review",
+       "active"
+      ],
+      [
+       "in_test",
+       "In Test",
+       "active"
+      ],
+      [
+       "done",
+       "Done",
+       "ready"
+      ],
+      [
+       "released",
+       "Released",
+       "released"
+      ]
+     ],
+     "Ship it": [
+      [
+       "queued",
+       "Queued",
+       "waiting"
+      ],
+      [
+       "building",
+       "Building",
+       "active"
+      ],
+      [
+       "ready_to_ship",
+       "Ready to ship",
+       "ready"
+      ],
+      [
+       "shipped",
+       "Shipped",
+       "released"
+      ]
+     ]
+    },
+    "projects": {
+     "OLD": {
+      "name": "Old project",
+      "description": "",
+      "archived": true,
+      "workflow": "Default",
+      "releases": []
+     },
+     "SHP": {
+      "name": "Shipping",
+      "description": "custom workflow",
+      "archived": false,
+      "workflow": "Ship it",
+      "releases": [
+       [
+        "2026.11",
+        1,
+        "upgrade-test"
+       ]
+      ]
+     },
+     "UP": {
+      "name": "Upgrade path",
+      "description": "default workflow",
+      "archived": false,
+      "workflow": "Default",
+      "releases": [
+       [
+        "v1.0",
+        2,
+        "upgrade-test"
+       ]
+      ]
+     }
+    },
+    "tickets": {
+     "OLD-1": {
+      "key": "OLD-1",
+      "project": "OLD",
+      "title": "Leftover",
+      "description": "",
+      "status": "backlog",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "SHP-1": {
+      "key": "SHP-1",
+      "project": "SHP",
+      "title": "Build the box",
+      "description": "",
+      "status": "shipped",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [],
+      "release": "2026.11",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "queued",
+        "building",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "building",
+        "ready_to_ship",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "ready_to_ship",
+        "shipped",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "release",
+        null,
+        "2026.11",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "SHP-2": {
+      "key": "SHP-2",
+      "project": "SHP",
+      "title": "Blocked across projects",
+      "description": "",
+      "status": "queued",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [],
+      "parent": null,
+      "blocked_by": [
+       "SHP-1",
+       "UP-3"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Waiting on UP-3",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "queued",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "SHP-1, UP-3",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "UP-1": {
+      "key": "UP-1",
+      "project": "UP",
+      "title": "Epic: survive upgrades",
+      "description": "",
+      "status": "backlog",
+      "type": "epic",
+      "priority": "high",
+      "assignee": "",
+      "labels": [
+       "M1",
+       "qa"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [],
+      "children": [
+       "UP-2",
+       "UP-3"
+      ],
+      "comments": [],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "labels",
+        "[\"M1\", \"quality\"]",
+        "[\"M1\", \"qa\"]",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "UP-2": {
+      "key": "UP-2",
+      "project": "UP",
+      "title": "Story with a parent",
+      "description": "edited",
+      "status": "released",
+      "type": "story",
+      "priority": "low",
+      "assignee": "ruth",
+      "labels": [
+       "qa"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [
+       "UP-3"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "First comment",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "upgrade-test",
+        "Multi-line\ncomment with a [link](https://example.com) and émoji 🚀",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "upgrade-test",
+        "picked up",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_progress",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "description",
+        null,
+        "(edited)",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "assignee",
+        "kenji",
+        "ruth",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "priority",
+        "medium",
+        "low",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "in_progress",
+        "done",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\"]",
+        "[\"qa\"]",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "UP-3": {
+      "key": "UP-3",
+      "project": "UP",
+      "title": "Bug blocked by the story",
+      "description": "",
+      "status": "in_review",
+      "type": "bug",
+      "priority": "highest",
+      "assignee": "",
+      "labels": [
+       "qa",
+       "regression"
+      ],
+      "parent": "UP-1",
+      "blocked_by": [
+       "UP-2"
+      ],
+      "release": null,
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [
+       "SHP-2"
+      ],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "Repro: `curl -X POST /api` -> 500",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "blocked_by",
+        null,
+        "UP-2",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "labels",
+        "[]",
+        "[\"quality\", \"regression\"]",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "in_review",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "labels",
+        "[\"quality\", \"regression\"]",
+        "[\"qa\", \"regression\"]",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     },
+     "UP-5": {
+      "key": "UP-5",
+      "project": "UP",
+      "title": "Task: ünïcödé ✓ 日本語",
+      "description": "",
+      "status": "released",
+      "type": "task",
+      "priority": "medium",
+      "assignee": "",
+      "labels": [
+       "i18n"
+      ],
+      "parent": null,
+      "blocked_by": [],
+      "release": "v1.0",
+      "created_by": "upgrade-test",
+      "created_at": "2026-12-16T16:30:04+00:00",
+      "blocks": [],
+      "children": [],
+      "comments": [
+       [
+        "upgrade-test",
+        "shipped in v1.0",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ],
+      "history": [
+       [
+        "created",
+        null,
+        "backlog",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "backlog",
+        "done",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "status",
+        "done",
+        "released",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ],
+       [
+        "release",
+        null,
+        "v1.0",
+        "upgrade-test",
+        "2026-12-16T16:30:04+00:00"
+       ]
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

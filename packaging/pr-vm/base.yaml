@@ -1,0 +1,35 @@
+# Lesto pre-merge test VM: Debian 12 (arm64, native, systemd). TKT-239. Driven by bin/pr-vm.
+#
+# ISOLATION (docs/runbooks/pr-vm.md): the VM mounts nothing from the host (no home folder, no checkout, no data/),
+# forwards no port, and is reached over SSH only. The commit under test goes in with `limactl copy`. Outbound traffic
+# from the guest is dropped by a firewall rule that bin/pr-vm applies and probes before any outside code runs. The
+# caps below are the owner's (4 CPUs, 8 GiB); bin/pr-vm refuses a template without them and re-checks the instance.
+# tests/test_pr_vm.py refuses a template that breaks any of this.
+minimumLimaVersion: 2.0.0
+
+# Lima's own pinned (checksummed) image list. The default mounts template is NOT used.
+base:
+- template:_images/debian-12
+
+vmType: vz
+arch: aarch64
+
+cpus: 4
+memory: 8GiB
+disk: 30GiB
+
+plain: true
+mounts: []
+portForwards:
+- guestPortRange: [1, 65535]
+  ignore: true
+containerd:
+  system: false
+  user: false
+rosetta:
+  enabled: false
+ssh:
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+user:
+  name: lima

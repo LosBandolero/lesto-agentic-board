@@ -1,0 +1,17 @@
+#!/bin/sh
+# Run the test suite on Linux, on SQLite and PostgreSQL, in a throwaway Lima VM before a merge (TKT-239).
+#   bin/pr-vm prepare [REF]        build the reusable base VM (the only step with network; default REF: HEAD)
+#   bin/pr-vm run SHA --i-read-the-diff   test one commit in a clone of the base VM, network blocked, then delete it
+#   bin/pr-vm selftest             prove it fails on a seeded Linux-only and a seeded PostgreSQL-only failure
+#   bin/pr-vm clean                delete the base VM and any leftover run VMs
+# Read docs/runbooks/pr-vm.md first. Everything is in bin/pr_vm.py (its docstring has the trust model); this wrapper
+# only makes sure nothing from the caller's environment picks the code that runs.
+PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+unset CDPATH ENV BASH_ENV PYTHONPATH PYTHONHOME PYTHONSTARTUP PYTHONSAFEPATH
+DIR=$(cd -P -- "$(dirname -- "$0")" && pwd) || exit 1
+for PY in /opt/homebrew/bin/python3 /usr/local/bin/python3 /usr/bin/python3; do
+  if [ -x "$PY" ]; then exec "$PY" -I "$DIR/pr_vm.py" "$@"; fi
+done
+echo "bin/pr-vm: no python3 found" >&2
+exit 2

@@ -1,0 +1,10 @@
+# The optional PostgreSQL driver (ADR-0010 §7, the `lesto[postgres]` extra): bin/setup --postgres.
+# Allowed range: psycopg[binary]>=3.1,<4. Installed together with runtime.lock (typing-extensions comes from there).
+#
+# Licence: psycopg and psycopg-binary are LGPL-3.0-only. Fine as an optional, separately installed
+# dependency of an Apache-2.0 project; anything that *redistributes* them (the Docker image, TKT-65) must
+# carry the LGPL notice and point at the source.
+# base: runtime.in
+psycopg[binary]==3.3.8
+psycopg-binary==3.3.8 ; implementation_name != "pypy"
+# skip: tzdata   (Windows only)

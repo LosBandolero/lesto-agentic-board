@@ -1,0 +1,26 @@
+data/
+.venv/
+.venv.*/
+__pycache__/
+*.pyc
+.DS_Store
+.claude/
+.playwright-mcp/
+# CI outputs (ci/, TKT-217)
+/reports/
+/dist/
+/.build-venv/
+# Dev-only type check tooling (ADR-0011, TKT-128): bin/typecheck installs it from package-lock.json
+/node_modules/
+*.tsbuildinfo
+# Owner-only, never in the repo (TKT-60, owner 2026-11-12): local Claude notes, the host's ops (they live in a
+# private ops repo) and perf dumps. tests/test_depersonalised.py checks this.
+/CLAUDE.md
+/ops/
+/docs/perf/
+# Release artifacts (TKT-195, ADR-0013 section 11): binaries are never committed; only SHA256SUMS, MANIFEST.json
+# and RELEASE-NOTES.md of releases/<version>/ are. The release build works in a hidden sibling folder first.
+/releases/*/*.zip
+/releases/*/*.whl
+/releases/*/*.tar.gz
+/releases/.*/

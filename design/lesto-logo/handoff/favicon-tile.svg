@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lesto">
+  <title>Lesto, Handoff favicon tile (tighter padding for 16/32px)</title>
+  <rect width="64" height="64" rx="12" fill="#0b0b0c"/><g transform="translate(32 32) scale(.9) translate(-32 -32)"><path d="M36.24 13.32A23 23 0 0 0 20.51 56.55Z" fill="#edece8"/><path d="M43.49 7.45A23 23 0 0 1 27.76 50.68Z" fill="#ffb224"/></g>
+</svg>

@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Lesto">
+  <title>Lesto, Seam mark</title>
+  <style>.p{fill:#0b0b0c;stroke:#0b0b0c}.a{fill:#e8930c;stroke:#e8930c}@media (prefers-color-scheme:dark){.p{fill:#edece8;stroke:#edece8}.a{fill:#ffb224;stroke:#ffb224}}</style>
+  <path d="M6 18A12 12 0 0 1 18 6H27V40H58V46A12 12 0 0 1 46 58H18A12 12 0 0 1 6 46Z" class="p"/><path d="M34 6H46A12 12 0 0 1 58 18V33H34Z" class="a"/>
+</svg>
