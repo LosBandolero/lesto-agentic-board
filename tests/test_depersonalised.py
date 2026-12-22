@@ -68,6 +68,7 @@ REMOVED_FROM_PUBLIC = (
     "docs/runbooks/retire-jenkins.md", "docs/runbooks/rename-checkout.md", "bin/backfill-releases",
     "bin/migrate-blocked-labels", "docs/superpowers/", "docs/internal/", "bin/export-public", "bin/export-public.manifest",
     "tests/test_export_public.py", "docs/runbooks/export-public.md",
+    "bin/carry-back", "tests/test_carry_back.py", "docs/runbooks/carry-back.md",
     "bin/foreman_gate.py", "tests/test_foreman_gate.py", "tests/foreman_stub.py", "bin/release", "bin/build-release",
     "tests/test_release.py", "tests/test_build_release.py", "docs/runbooks/release.md",
 )

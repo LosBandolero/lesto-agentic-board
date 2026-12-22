@@ -13,12 +13,23 @@ page.
 
 ## [Unreleased]
 
+## [0.6.7] - 2026-12-22
+
 ### Changed
 - **Docs: install from PyPI** (TKT-282). Lesto 0.6.6 is the first release on [PyPI](https://pypi.org/project/lesto/).
   README, `docs/operating.md`, `docs/reference.md`, `docs/mcp.md` and `docs/architecture.md` no longer say "not on
   PyPI yet" and give the commands: `pipx install lesto`, `pipx install 'lesto[postgres]'` and `uvx lesto serve`.
   The package is the `lesto` command only (`lesto serve` in the foreground, `lesto mcp`, the CLI); a service still
   needs a clone (`bin/install-service`) or the release zip's installer. **Upgrading:** nothing to do.
+
+### Fixed
+- **The PyPI project page no longer says Lesto is not on PyPI.** The page of 0.6.6 still shows the README as it was
+  at that release ("Lesto is not on PyPI yet, so `pipx install lesto` doesn't work today"), and a published version's
+  page cannot be edited. This release carries the corrected README, so the page of the newest version is right.
+  The code is the same as 0.6.6.
+
+### Upgrading
+- Nothing to do. From 0.6.6: `pipx upgrade lesto`; from a checkout: `git pull --ff-only`.
 
 ## [0.6.6] - 2026-12-22
 
@@ -251,7 +262,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...HEAD
+[0.6.7]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/LosBandolero/lesto-agentic-board/releases/tag/v0.6.6
 [0.2.0]: #020---2026-11-13
 [0.1.0]: #010---2026-11-10
