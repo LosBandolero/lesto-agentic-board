@@ -17,8 +17,9 @@ card showing the agent working on it][docs/images/board.png]
 git clone https://github.com/LosBandolero/lesto-agentic-board.git lesto && cd lesto && bin/setup && bin/start     # then open http://127.0.0.1:7777
 ```
 
-Lesto is **not on PyPI yet**, so `pipx install lesto` doesn't work
-today; install from a checkout as above, or build the package from it ([below](#or-as-a-package)).
+Or without a clone, from [PyPI](https://pypi.org/project/lesto/): `pipx install lesto && lesto serve`, or
+`uvx lesto serve` ([below](#or-as-a-package)). The package runs in the foreground; a service that starts by itself
+needs the clone or the release zip.
 
 ## Quickstart (macOS or Linux, about 10 minutes)
 
@@ -143,30 +144,35 @@ managed from the terminal or the REST API; the board has no user administration 
 
 ### Or as a package
 
-The same code builds a `lesto` package with one command for everything. Until it is on PyPI, install it from your
-checkout with [pipx](https://pipx.pypa.io/) (`brew install pipx` or `sudo apt install pipx`):
+The same code is the `lesto` package on [PyPI](https://pypi.org/project/lesto/) (since 0.6.6), with one command
+for everything. It needs Python 3.10 or newer and no clone. Install it with [pipx](https://pipx.pypa.io/)
+(`brew install pipx` or `sudo apt install pipx`):
 
 ```bash
-pipx install "$PWD"               # in the checkout
+pipx install lesto                # from PyPI; with the PostgreSQL driver: pipx install 'lesto[postgres]'
 pipx ensurepath                   # once, if `lesto` is then "command not found"; open a new terminal
 lesto serve                       # the server, foreground, 127.0.0.1:7777 (--host, --port, --data-dir)
 lesto mcp                         # the MCP server: claude mcp add --scope user lesto -- lesto mcp
 lesto project-add DEMO "Demo project"   # and every other CLI command
 ```
 
-To build a wheel instead, use the Python that `bin/setup` made (Debian's and Ubuntu's own `python3` has no pip):
+Or run it without installing, with [uv](https://docs.astral.sh/uv/): `uvx lesto serve` (`uvx lesto@0.6.6 serve`
+picks a version).
+
+To install your clone's code instead of the published release: `pipx install "$PWD"` in the clone. To build a
+wheel, use the Python that `bin/setup` made (Debian's and Ubuntu's own `python3` has no pip):
 `.venv/bin/python -m pip wheel --no-deps -w dist . && pipx install dist/lesto-*.whl`.
 
 With `lesto serve --port 7788`, the other commands need `LESTO_URL=http://127.0.0.1:7788` too, as in the
 quickstart (`claude mcp add --scope user lesto -e LESTO_URL=http://127.0.0.1:7788 -- lesto mcp`).
 
 A package keeps its data in `~/Library/Application Support/lesto` (macOS) or `~/.local/share/lesto` (Linux), not
-in the checkout. `lesto restore` lists and restores its snapshots. A package cannot install itself as a
+in the checkout. `lesto restore` lists and restores its snapshots. What PyPI installs is the `lesto` command only:
+`lesto serve` in the foreground, `lesto mcp` and the CLI. A package cannot install itself as a
 service: `lesto service install` refuses and changes nothing (it belongs to the release zip's installer). For a
 service, clone the repository and run `bin/setup`, then `bin/install-service` in the clone. The clone keeps its own
 `data/`, empty at first; your tickets stay in the package's folder until you copy them
-([operating.md][docs/operating.md#from-a-package-to-a-service-in-a-clone]). Coming once
-published: `pipx install lesto` and `uvx lesto serve`.
+([operating.md][docs/operating.md#from-a-package-to-a-service-in-a-clone]).
 
 ## What Lesto is, and is not
 

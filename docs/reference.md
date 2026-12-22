@@ -110,18 +110,20 @@ the server from `.venv` (gitignored), and `bin/start` refuses to start without i
 
 ## As an installed package (pipx / uvx)
 
-`pyproject.toml` builds a `lesto` package (TKT-62). **It is not on PyPI yet** (publishing needs the owner's
-approval), so install from a checkout or from a wheel built from one:
+`pyproject.toml` builds the `lesto` package (TKT-62), which is on [PyPI](https://pypi.org/project/lesto/) since
+0.6.6 (TKT-282). It needs Python 3.10 or newer; on Debian or Ubuntu, `sudo apt install pipx` is enough (it brings `python3-venv`).
 
 ```bash
-pipx install /path/to/lesto                # a checkout; or a built wheel: pipx install dist/lesto-X.Y.Z-py3-none-any.whl
+pipx install lesto                         # from PyPI; with the PostgreSQL driver: pipx install 'lesto[postgres]'
+uvx lesto serve                            # or run it without installing; uvx lesto@X.Y.Z serve picks a version
+# pipx install /path/to/lesto            # instead of the line above: a checkout's code, or a built wheel: pipx install dist/lesto-X.Y.Z-py3-none-any.whl
 lesto serve                                # foreground on 127.0.0.1:7777; --host, --port, --data-dir
 lesto mcp                                  # stdio MCP server: claude mcp add --scope user lesto -- lesto mcp
 lesto board DEMO                           # every CLI command, as bin/lesto
 .venv/bin/python -m pip wheel --no-deps -w dist .   # just the wheel, from a checkout after bin/setup (fetches hatchling)
 ```
 
-Once it is published, `pipx install lesto`, `pipx install 'lesto[postgres]'` and `uvx lesto serve` will work too.
+What PyPI installs is the `lesto` command only: no `bin/` scripts, no installer and no service (below).
 
 - **Data:** an install keeps its DB, `config.env`, snapshots and logs in the platform data dir
   (`~/Library/Application Support/lesto`, or `$XDG_DATA_HOME/lesto`, default `~/.local/share/lesto`), never
@@ -254,7 +256,8 @@ start (exit 2, one line naming the file and the `chmod 600` / `chown` to run, be
 required by default (`sslmode=require`); turning it off takes an explicit `sslmode=disable`.
 
 PostgreSQL needs the driver: in a checkout `bin/setup --postgres`; for a package installed with pipx,
-`pipx inject lesto 'psycopg[binary]'` (the `postgres` extra, once on PyPI: `pipx install 'lesto[postgres]'`). Without it the server exits
+`pipx inject lesto 'psycopg[binary]'`, or install with the `postgres` extra (`pipx install 'lesto[postgres]'`;
+with uv, `uvx --from 'lesto[postgres]' lesto serve`, which needs a Python 3.10 or newer on the PATH, or add `--python 3.13`). Without it the server exits
 before the bind with that hint. MySQL/MariaDB are parsed and refused.
 
 **On PostgreSQL** (15 or newer; TKT-121, ADR-0010 §3 and §6) the server binds its port first, then connects,

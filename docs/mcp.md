@@ -22,7 +22,7 @@ Contents: [Before you start](#before-you-start) · [Register the server](#regist
    ```bash
    curl -s http://127.0.0.1:7777/api/v1/health      # {"ok": true, "version": "...", ...}
    ```
-2. **The `lesto` command** on your PATH (`pipx install /path/to/lesto`; see
+2. **The `lesto` command** on your PATH (`pipx install lesto`; see
    [reference.md, As an installed package](reference.md#as-an-installed-package-pipx--uvx)). Without a package, use `python3 /path/to/lesto/mcp_server.py` wherever this guide says
    `lesto mcp`. Both run the same code.
 3. **A project to work in:** `lesto project-add ABC "My project"` on the CLI, the board's **New project**, or let an agent call

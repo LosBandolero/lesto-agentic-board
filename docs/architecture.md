@@ -422,8 +422,8 @@ the open internet ([SECURITY.md](../SECURITY.md#threat-model)).
 **One instance per database.** Two servers on copies of the same data split the tickets; two writers of one mirror
 folder are refused by the mirror owner record (TKT-113).
 
-**Packages.** A wheel (`pyproject.toml`) and the installer (`packaging/`) exist; nothing is published to PyPI and
-there is no container image.
+**Packages.** A wheel (`pyproject.toml`), on PyPI as `lesto` since 0.6.6 (uploaded by
+`.github/workflows/publish.yml`), and the installer (`packaging/`). There is no container image.
 
 **CI:** one GitHub Actions workflow (`.github/workflows/ci.yml`, [ADR-0018](adr/0018-public-ci-on-main-only.md)),
 on pushes to `main` only. Nothing runs for a branch or a pull request: `bin/test` before a merge is the gate.

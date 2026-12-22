@@ -46,7 +46,8 @@ bin/setup                 # .venv from requirements/*.lock (network needed once)
 bin/start                 # foreground, to try it: http://127.0.0.1:7777/
 ```
 
-**As a package** (`pipx install /path/to/lesto`, then `lesto serve`). It isn't on PyPI yet; see
+**As a package** from [PyPI](https://pypi.org/project/lesto/) (`pipx install lesto`, then `lesto serve`; or
+`uvx lesto serve`). See
 [reference.md, As an installed package](reference.md#as-an-installed-package-pipx--uvx). `pipx` gives you `lesto
 serve` only; for a system service from a release zip, use the installer ([below](#packaged-install-the-installer)).
 

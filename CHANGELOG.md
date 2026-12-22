@@ -13,6 +13,13 @@ page.
 
 ## [Unreleased]
 
+### Changed
+- **Docs: install from PyPI** (TKT-282). Lesto 0.6.6 is the first release on [PyPI](https://pypi.org/project/lesto/).
+  README, `docs/operating.md`, `docs/reference.md`, `docs/mcp.md` and `docs/architecture.md` no longer say "not on
+  PyPI yet" and give the commands: `pipx install lesto`, `pipx install 'lesto[postgres]'` and `uvx lesto serve`.
+  The package is the `lesto` command only (`lesto serve` in the foreground, `lesto mcp`, the CLI); a service still
+  needs a clone (`bin/install-service`) or the release zip's installer. **Upgrading:** nothing to do.
+
 ## [0.6.6] - 2026-12-22
 
 ### Changed

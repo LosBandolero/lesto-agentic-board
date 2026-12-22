@@ -1,5 +1,5 @@
 # The installable package (TKT-62): `pipx install lesto` / `uvx lesto serve` give one `lesto` command with
-# `serve`, `mcp` and the CLI commands. Nothing is published yet (TKT-49/81 need the owner's approval).
+# `serve`, `mcp` and the CLI commands. On PyPI since 0.6.6, uploaded by .github/workflows/publish.yml (TKT-282).
 #
 # Layout: a git checkout stays runnable exactly as before (bin/start, bin/lesto, python3 server.py,
 # python3 mcp_server.py, launchd). The wheel maps those files into the `lesto` package (force-include below),
