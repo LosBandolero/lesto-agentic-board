@@ -423,7 +423,8 @@ class MCPGuideTests(unittest.TestCase):
                        ".cursor/mcp.json", ".vscode/mcp.json", "lesto mcp", "cursor_expired", "has_more",
                        "next_cursor", "Address already in use", ".claude/agents"):
             self.assertIn(needle, self.guide, needle)
-        self.assertIn("(docs/mcp.md)", (ROOT / "README.md").read_text(encoding="utf-8"))
+        # an absolute link since TKT-283 (the README is the PyPI page); test_readme_links checks where it goes
+        self.assertIn("MCP clients: [docs/mcp.md].", (ROOT / "README.md").read_text(encoding="utf-8"))
 
     def test_no_personal_paths_or_hosts(self):
         from test_depersonalised import hits   # the repo-wide pattern (TKT-60), plus what a guide must not say

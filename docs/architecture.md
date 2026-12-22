@@ -427,6 +427,9 @@ there is no container image.
 
 **CI:** one GitHub Actions workflow (`.github/workflows/ci.yml`, [ADR-0018](adr/0018-public-ci-on-main-only.md)),
 on pushes to `main` only. Nothing runs for a branch or a pull request: `bin/test` before a merge is the gate.
+A second workflow, `.github/workflows/publish.yml`, is not CI: it builds the sdist and the wheel and uploads them
+when the maintainer publishes a GitHub release (PyPI) or starts it by hand (TestPyPI), with trusted publishing and
+no stored token.
 
 
 ## 10. Tests

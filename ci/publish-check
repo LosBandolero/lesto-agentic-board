@@ -1,0 +1,46 @@
+#!/bin/sh
+# Before an upload to PyPI or TestPyPI (TKT-282, .github/workflows/publish.yml): refuse unless what was built
+# is what is meant to be published. An index never takes the same version twice, so this runs before any upload.
+#
+#   - VERSION is MAJOR.MINOR.PATCH. A pre-release (0.3.0-rc.1) is not published by the workflow.
+#   - dist/ holds exactly lesto-<VERSION>.tar.gz and lesto-<VERSION>-py3-none-any.whl, nothing else.
+#   - on a GitHub release (GITHUB_EVENT_NAME=release) the tag (GITHUB_REF) is v<VERSION>. A manual run goes to
+#     TestPyPI and may come from a branch, so it has no tag to compare.
+#
+# Exit 0: all of it holds. Exit 1: it does not, with the reason on stderr. It installs and uploads nothing.
+set -eu
+cd "$(dirname "$0")/.."
+refuse() { echo "ci/publish-check: $*" >&2; exit 1; }
+
+[ -f VERSION ] || refuse "no VERSION file"
+version=$(cat VERSION)
+printf '%s\n' "$version" | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)' \
+  || refuse "VERSION is '$version', not MAJOR.MINOR.PATCH: pre-releases are not published"
+
+event=${GITHUB_EVENT_NAME:-}
+ref=${GITHUB_REF:-}
+case "$event" in
+  release)
+    [ "$ref" = "refs/tags/v$version" ] \
+      || refuse "the release is for '$ref' but VERSION is $version: expected refs/tags/v$version" ;;
+  workflow_dispatch) ;;
+  *) refuse "GITHUB_EVENT_NAME is '$event': only a release or a manual run publishes" ;;
+esac
+
+[ -d dist ] || refuse "no dist/ folder: build first"
+sdist="lesto-$version.tar.gz"
+wheel="lesto-$version-py3-none-any.whl"
+names=""
+count=0
+for f in dist/* dist/.[!.]* dist/..?*; do
+  [ -e "$f" ] || [ -L "$f" ] || continue
+  names="$names ${f#dist/}"
+  count=$((count + 1))
+done
+for f in "$sdist" "$wheel"; do
+  [ -f "dist/$f" ] && [ ! -L "dist/$f" ] && [ "$count" -eq 2 ] \
+    || refuse "dist/ holds:${names:- nothing}; expected exactly $sdist and $wheel"
+  [ -s "dist/$f" ] || refuse "dist/$f is not a file with content"
+done
+
+echo "ci/publish-check: $event of $ref: lesto $version, dist/$sdist and dist/$wheel"

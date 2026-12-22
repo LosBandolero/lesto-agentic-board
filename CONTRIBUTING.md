@@ -136,12 +136,16 @@ any kind is not tolerated. Report problems privately to the maintainer through t
 
 **CI runs only on `main`. Run the tests locally before merging.** (ADR-0018, owner decision 2026-12-16.)
 
-- **The public repository** has one GitHub Actions workflow, `.github/workflows/ci.yml`, and its only trigger is a
+- **The public repository** has one CI workflow, `.github/workflows/ci.yml`, and its only trigger is a
   push to `main`. Nothing runs for a branch or a pull request, on a schedule or by hand, so **a pull request gets no
   automatic status**. The workflow runs on Linux: the suite on Python 3.10 and 3.13, each on SQLite and on
   PostgreSQL 18, the DCO check, the web app's type check and the wheel build. It has a read-only token, no secrets,
   and only `actions/checkout` and `actions/setup-python`, pinned to a commit. `tests/test_github_workflow.py`
   keeps it that way.
+- **The only other workflow, `.github/workflows/publish.yml`, uploads the package** and tests nothing of a pull
+  request either. It runs when the maintainer publishes a GitHub release (to PyPI) or starts it by hand (to
+  TestPyPI), with PyPI's trusted publishing: no API token or secret, and `id-token: write` only on the two upload
+  jobs. The same test file pins it.
 - **So the tests before a merge are yours and the maintainer's.** Run the checks below on your branch and paste
   the result into the pull request, with what you ran and on what (macOS or Linux, SQLite or PostgreSQL). The maintainer reads the diff
   and runs it again before merging; code from outside is never run on the maintainer's own machine or CI server

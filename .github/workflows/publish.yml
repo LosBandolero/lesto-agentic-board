@@ -1,0 +1,113 @@
+# Publishes the `lesto` package (TKT-282). Two triggers, and each can reach one index only:
+#
+#   a GitHub release is published   ->  PyPI      (environment `pypi`)
+#   a manual run (workflow_dispatch) ->  TestPyPI  (environment `testpypi`), for trials
+#
+# Nothing runs on a push, a pull request or a schedule. tests/test_github_workflow.py pins everything below that
+# must not widen by accident: the triggers, which job each trigger starts, the permissions, the pinned actions and
+# the repository guard on every job.
+#
+# No secret and no API token: the upload uses PyPI's trusted publishing. PyPI (and TestPyPI) are told once, in
+# the project's publishing settings, that this repository, this file name and that environment may upload; the
+# publish job then proves who it is with a short-lived OIDC token. That needs `id-token: write`, which only the
+# two publish jobs have. The build job, which runs the repository's own code, has the read-only token.
+#
+# The guard: this file also exists in the maintainer's private repository. Every job has
+# `if: github.repository == '<the public repository>'`, so a release or a manual run there starts no runner and
+# can upload nothing; PyPI would refuse that repository's token as well.
+#
+# Jobs:
+#   build             the steps of ci/wheel (hatchling from requirements/build.lock, the packaging tests), then
+#                     ci/publish-check: the version is X.Y.Z, dist/ holds exactly that sdist and wheel, and on a
+#                     release the tag is v<VERSION>, or the job fails; then ci/publish-smoke installs the wheel
+#                     that will be uploaded into a fresh venv and runs `lesto --version` and `lesto serve`
+#   publish-pypi      release only: uploads the build job's files to PyPI
+#   publish-testpypi  manual run only: uploads them to TestPyPI
+#
+# An index never takes the same version twice, so a failed check costs nothing but a wrong upload is permanent:
+# the checks are all in `build`, and the publish jobs only download its artifact and upload it.
+#
+# Actions: checkout, setup-python, upload-artifact and download-artifact from `actions`, and
+# pypa/gh-action-pypi-publish, each pinned to a full commit sha (the tag is in the comment). No pip cache: a
+# cache is shared between runs, and nothing shared may reach the files that get published. To bump an action:
+# change the sha and its comment in the same commit.
+name: publish
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  build:
+    if: github.repository == 'LosBandolero/lesto-agentic-board'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - run: bin/setup --python "$(command -v python)"
+      # ci/wheel's steps; that script finds its Python in macOS install locations, so it can't run here as it is
+      - run: |
+          python -m venv .build-venv
+          .build-venv/bin/python -m pip install --require-hashes --no-input -r requirements/build.lock
+          .build-venv/bin/python -m hatchling build -d dist
+          ls -l dist
+      # --require: the run fails if the wheel install test skips
+      - run: LESTO_TEST_BUILD_PYTHON="$PWD/.build-venv/bin/python" bin/test -k test_packaging --require WheelInstall
+      # reads GITHUB_EVENT_NAME and GITHUB_REF: on a release the tag must be v<VERSION>
+      - run: ci/publish-check
+      - run: ci/publish-smoke "$(command -v python)"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-pypi:
+    if: github.repository == 'LosBandolero/lesto-agentic-board' && github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  publish-testpypi:
+    if: github.repository == 'LosBandolero/lesto-agentic-board' && github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: testpypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/

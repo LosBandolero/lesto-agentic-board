@@ -1,8 +1,8 @@
 # Lesto
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="static/logo.svg">
-  <img src="design/lesto-logo/pocket/mark.svg" width="72" alt="Lesto logo">
+  <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LosBandolero/lesto-agentic-board/main/static/logo.svg">
+  <img src="https://raw.githubusercontent.com/LosBandolero/lesto-agentic-board/main/design/lesto-logo/pocket/mark.svg" width="72" alt="Lesto logo">
 </picture>
 
 **A task board for your AI agent team.** Lesto (Italian for "quick, nimble") is a small, local, Jira-like tracker
@@ -11,7 +11,7 @@ MCP server; you watch and steer from a web board. It runs on your own machine, k
 and is built to survive power cuts.
 
 ![The Lesto board: a demo project with tickets in Backlog, In Progress, In Review, In Test, Done and Released, each
-card showing the agent working on it](docs/images/board.png)
+card showing the agent working on it][docs/images/board.png]
 
 ```bash
 git clone https://github.com/LosBandolero/lesto-agentic-board.git lesto && cd lesto && bin/setup && bin/start     # then open http://127.0.0.1:7777
@@ -82,7 +82,7 @@ claude mcp add --scope user lesto -e LESTO_ACTOR=claude -e LESTO_URL=http://127.
 To check it, run `claude mcp list` in a folder where you have already used Claude Code: it shows
 `lesto: ... ✔ Connected`. In any other folder it shows ``Not checked (folder not trusted; run `claude` here)``. The
 registration is fine either way: start `claude` in that folder once and accept the trust prompt, or type `/mcp`
-inside a session. Claude Desktop, Cursor, VS Code and other MCP clients: [docs/mcp.md](docs/mcp.md).
+inside a session. Claude Desktop, Cursor, VS Code and other MCP clients: [docs/mcp.md].
 
 **5. Make your first project and ticket.** Use the CLI that comes with the checkout (or ask your agent: "create a
 Lesto project DEMO and a ticket in it"). On another port than 7777, run `export LESTO_URL=http://127.0.0.1:7788`
@@ -138,7 +138,7 @@ claude mcp add --scope user lesto -e LESTO_ACTOR=claude -e LESTO_TOKEN_FILE="$HO
   -- python3 "$PWD/mcp_server.py"
 ```
 
-Roles, passwords and sessions: [docs/reference.md](docs/reference.md#user-accounts-and-login-tkt-243). Users are
+Roles, passwords and sessions: [docs/reference.md][docs/reference.md#user-accounts-and-login-tkt-243]. Users are
 managed from the terminal or the REST API; the board has no user administration screen yet.
 
 ### Or as a package
@@ -165,7 +165,7 @@ in the checkout. `lesto restore` lists and restores its snapshots. A package can
 service: `lesto service install` refuses and changes nothing (it belongs to the release zip's installer). For a
 service, clone the repository and run `bin/setup`, then `bin/install-service` in the clone. The clone keeps its own
 `data/`, empty at first; your tickets stay in the package's folder until you copy them
-([operating.md](docs/operating.md#from-a-package-to-a-service-in-a-clone)). Coming once
+([operating.md][docs/operating.md#from-a-package-to-a-service-in-a-clone]). Coming once
 published: `pipx install lesto` and `uvx lesto serve`.
 
 ## What Lesto is, and is not
@@ -180,7 +180,7 @@ first-class: every change records which agent made it, and the board shows their
   email notifications or integrations marketplace.
 - **For the open internet.** There are user accounts and roles, but no TLS, no single sign-on or MFA and no
   per-project permissions. Keep it on `127.0.0.1` and reach it from other devices through Tailscale or a TLS
-  proxy ([Remote access](#remote-access), [SECURITY.md](SECURITY.md#threat-model)).
+  proxy ([Remote access](#remote-access), [SECURITY.md][SECURITY.md#threat-model]).
 - **A hosted service.** There is no cloud version; you run it.
 - **Highly available.** Exactly one server per database. It restarts itself and restores itself from snapshots, but
   it is down while its machine is (a laptop that sleeps takes the board with it).
@@ -195,13 +195,13 @@ first-class: every change records which agent made it, and the board shows their
   per project (Lesto's own project adds a `Blocked` column for work waiting on something outside the code).
 - **Accounts and roles**: optional logins for a team (`viewer`, `member`, `admin`), created from the terminal.
 - **Telegram notifications** (optional): with your own bot, tell a project's owners when a ticket needs them
-  ([setup](docs/operating.md#10-telegram-notifications-optional)).
+  ([setup][docs/operating.md#10-telegram-notifications-optional]).
 - **Releases**: move everything in Done to Released under one name (`v0.2`), and see the Released column grouped by
   release.
 - **Built for agents**: an MCP server with 18 tools (board, tickets, comments, releases, a cursor-based change feed),
   per-call `actor` attribution, a generated `CLAUDE.md` block, and a crew bar showing which agent is on what.
 - **CLI**: `lesto board`, `add`, `mv`, `comment`, `release`, `activity`, `snippet`, ...
-- **REST API**: a versioned `/api/v1` with an [OpenAPI reference](docs/api/openapi-v1.json), cursor pagination,
+- **REST API**: a versioned `/api/v1` with an [OpenAPI reference][docs/api/openapi-v1.json], cursor pagination,
   idempotent retries, a change feed, and API tokens with `read`, `write` and `admin` scopes.
 - **An installable web app** (PWA) on phones and laptops, which updates itself.
 - **SQLite by default, PostgreSQL 15+ optional.**
@@ -220,8 +220,8 @@ Lesto is built for machines that lose power or sleep without warning:
   and every snapshot is copied there too; a new machine restores itself from it.
 - **Health**: `/api/health` reports snapshot and mirror state, and the board shows a red banner when backups fail.
 
-Details: [docs/operating.md](docs/operating.md) (backups, restore, upgrades) and
-[docs/reference.md](docs/reference.md#durability-in-detail).
+Details: [docs/operating.md] (backups, restore, upgrades) and
+[docs/reference.md][docs/reference.md#durability-in-detail].
 
 ## Running it for real
 
@@ -237,7 +237,7 @@ bin/restart                       # services only: after a code or settings chan
 ```
 
 `bin/restart` works only with a service: without one, press Ctrl-C and run `bin/start` again. It finds this
-checkout's server whatever port it is on ([Restarting](docs/operating.md#restarting)).
+checkout's server whatever port it is on ([Restarting][docs/operating.md#restarting]).
 
 Preview with `--print` first. The installer replaces an existing Lesto service only from the checkout that service
 already runs. If the installed one runs another checkout, it refuses and names both paths. To move the service,
@@ -247,14 +247,14 @@ anything it doesn't know (a typo) exits 2 and changes nothing.
 On Linux the service is a systemd **user** unit (`lesto-checkout.service`), so it stops when you log out and does
 not start at boot until lingering is on. Once: `sudo loginctl enable-linger $USER`. Settings go in
 `data/config.env` (`KEY=VALUE` per line, e.g. `LESTO_PORT=7788`), read by the server at startup; every key is in
-[docs/reference.md](docs/reference.md#settings). The CLI, the MCP server and `bin/remote-access` don't read that
+[docs/reference.md][docs/reference.md#settings]. The CLI, the MCP server and `bin/remote-access` don't read that
 file: after changing the port, set `LESTO_URL=http://127.0.0.1:7788` for the CLI and the MCP server (quickstart
 steps 4 and 5) and run `LESTO_PORT=7788 bin/remote-access`. Logs: `data/logs/server.log`.
 
 **Keep `data/` on a local disk**, never on NFS, SMB or another network share: SQLite needs shared memory and real
 file locks. A network folder is fine for the off-machine copy (`LESTO_MIRROR_DIR`).
 
-Backups, restore, upgrading, monitoring and moving to another machine: **[docs/operating.md](docs/operating.md)**.
+Backups, restore, upgrading, monitoring and moving to another machine: **[docs/operating.md]**.
 
 ## Remote access
 
@@ -269,31 +269,31 @@ Both connect from 127.0.0.1, so **while no user exists everyone they let in acts
 `LESTO_PUBLIC_URL` to the `https://` address so the session cookie is `Secure`. Setting `LESTO_HOST` to a
 non-loopback address (`0.0.0.0`, a LAN IP) is refused unless you also set `LESTO_ALLOW_REMOTE=1`; then a login or a
 token is always required and nothing is encrypted. Never expose Lesto to the open internet. Setup and configs:
-[docs/operating.md, Remote access](docs/operating.md#7-remote-access) and
-[docs/reference.md, Listening off-loopback](docs/reference.md#listening-off-loopback-tkt-57).
+[docs/operating.md, Remote access][docs/operating.md#7-remote-access] and
+[docs/reference.md, Listening off-loopback][docs/reference.md#listening-off-loopback-tkt-57].
 
 ## Documentation
 
 | Guide | For |
 |---|---|
-| [docs/operating.md](docs/operating.md) | running an instance: service, data, logs, backups and restore, the mirror, remote access, upgrades, health |
-| [docs/mcp.md](docs/mcp.md) | connecting AI agents: Claude Code, Claude Desktop, Cursor, VS Code; tokens, `actor`, every tool, the change feed |
-| [docs/reference.md](docs/reference.md) | every setting, the database options, API tokens, request checks and limits, board features, workflows, the CLI |
-| [docs/integration-guide.md](docs/integration-guide.md) | scripts, CI and bots on the REST API, with recipes |
-| [docs/api-v1.md](docs/api-v1.md), [docs/api/openapi-v1.json](docs/api/openapi-v1.json) | the `/api/v1` reference (also served at `/api/v1/openapi.json`) |
-| [docs/operations/postgres.md](docs/operations/postgres.md) | running on PostgreSQL |
-| [docs/operations/wizard-database-rules.md](docs/operations/wizard-database-rules.md) | what the setup wizard checks for SQLite and PostgreSQL |
-| [docs/architecture.md](docs/architecture.md), [docs/adr/](docs/adr/README.md) | how it is built and why |
-| [CHANGELOG.md](CHANGELOG.md) | what changed in each version, and how to upgrade |
+| [docs/operating.md] | running an instance: service, data, logs, backups and restore, the mirror, remote access, upgrades, health |
+| [docs/mcp.md] | connecting AI agents: Claude Code, Claude Desktop, Cursor, VS Code; tokens, `actor`, every tool, the change feed |
+| [docs/reference.md] | every setting, the database options, API tokens, request checks and limits, board features, workflows, the CLI |
+| [docs/integration-guide.md] | scripts, CI and bots on the REST API, with recipes |
+| [docs/api-v1.md], [docs/api/openapi-v1.json] | the `/api/v1` reference (also served at `/api/v1/openapi.json`) |
+| [docs/operations/postgres.md] | running on PostgreSQL |
+| [docs/operations/wizard-database-rules.md] | what the setup wizard checks for SQLite and PostgreSQL |
+| [docs/architecture.md], [docs/adr/][docs/adr/README.md] | how it is built and why |
+| [CHANGELOG.md] | what changed in each version, and how to upgrade |
 
 Lesto was called Baton before; old commands, settings and file names keep working
-([Renamed from Baton](docs/reference.md#renamed-from-baton)).
+([Renamed from Baton][docs/reference.md#renamed-from-baton]).
 
 ## Status
 
-Early (`0.x`): expect changes between versions, and read the **Upgrading** notes in [CHANGELOG.md](CHANGELOG.md)
-before you update. The version is in the [`VERSION`](VERSION) file, `lesto --version` and the board's sidebar. The
-`/api/v1` API follows a [compatibility and deprecation policy](docs/api/deprecation-policy.md); the unversioned
+Early (`0.x`): expect changes between versions, and read the **Upgrading** notes in [CHANGELOG.md]
+before you update. The version is in the [`VERSION`][VERSION] file, `lesto --version` and the board's sidebar. The
+`/api/v1` API follows a [compatibility and deprecation policy][docs/api/deprecation-policy.md]; the unversioned
 `/api/...` routes are deprecated.
 
 What exists: the board, agents over MCP, the REST API and CLI, API tokens, user accounts with three roles and web
@@ -303,13 +303,45 @@ Docker image, published packages. No dates are promised.
 ## Contributing and security
 
 Bugs and ideas go to [GitHub issues](https://github.com/LosBandolero/lesto-agentic-board/issues). See
-[CONTRIBUTING.md](CONTRIBUTING.md) (setting up, running the tests with `bin/test`, DCO sign-off, no CLA, CI) and
-[SECURITY.md](SECURITY.md) (reporting vulnerabilities privately, supported versions, threat model). The `TKT-123`
+[CONTRIBUTING.md] (setting up, running the tests with `bin/test`, DCO sign-off, no CLA, CI) and
+[SECURITY.md] (reporting vulnerabilities privately, supported versions, threat model). The `TKT-123`
 numbers in the docs and history are tickets on the maintainer's own Lesto board, which is not public; its workflow
 is the default columns plus `blocked` (work waiting on something outside the code).
 
 ## License
 
-Lesto is licensed under the [Apache License 2.0](LICENSE). Copyright 2026 the Lesto authors; see [NOTICE](NOTICE)
+Lesto is licensed under the [Apache License 2.0][LICENSE]. Copyright 2026 the Lesto authors; see [NOTICE]
 for the bundled third-party fonts (SIL Open Font License 1.1). The optional PostgreSQL driver (psycopg,
 installed by `bin/setup --postgres`) is LGPL-3.0 and is not included in this repository.
+
+<!-- Links to files of this repository are absolute, because this README is also the project page on PyPI, where a
+     relative link leads nowhere. Each label is the path in the repository; tests/test_readme_links.py checks them. -->
+
+[CHANGELOG.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/CHANGELOG.md
+[CONTRIBUTING.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/CONTRIBUTING.md
+[LICENSE]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/LICENSE
+[NOTICE]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/NOTICE
+[SECURITY.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/SECURITY.md
+[SECURITY.md#threat-model]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/SECURITY.md#threat-model
+[VERSION]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/VERSION
+[docs/adr/README.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/adr/README.md
+[docs/api-v1.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/api-v1.md
+[docs/api/deprecation-policy.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/api/deprecation-policy.md
+[docs/api/openapi-v1.json]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/api/openapi-v1.json
+[docs/architecture.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/architecture.md
+[docs/images/board.png]: https://raw.githubusercontent.com/LosBandolero/lesto-agentic-board/main/docs/images/board.png
+[docs/integration-guide.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/integration-guide.md
+[docs/mcp.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/mcp.md
+[docs/operating.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md
+[docs/operating.md#10-telegram-notifications-optional]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#10-telegram-notifications-optional
+[docs/operating.md#7-remote-access]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#7-remote-access
+[docs/operating.md#from-a-package-to-a-service-in-a-clone]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#from-a-package-to-a-service-in-a-clone
+[docs/operating.md#restarting]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#restarting
+[docs/operations/postgres.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operations/postgres.md
+[docs/operations/wizard-database-rules.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operations/wizard-database-rules.md
+[docs/reference.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md
+[docs/reference.md#durability-in-detail]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#durability-in-detail
+[docs/reference.md#listening-off-loopback-tkt-57]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#listening-off-loopback-tkt-57
+[docs/reference.md#renamed-from-baton]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#renamed-from-baton
+[docs/reference.md#settings]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#settings
+[docs/reference.md#user-accounts-and-login-tkt-243]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#user-accounts-and-login-tkt-243

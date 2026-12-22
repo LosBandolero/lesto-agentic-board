@@ -7,6 +7,7 @@ LESTO_TEST_BUILD_PYTHON; otherwise it is skipped with that reason. The rest need
 Nothing here uses the network, data/ or port 7777.
 """
 import contextlib
+import email
 import json
 import os
 import re
@@ -23,6 +24,7 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import doc_links
 from harness import PYTHON, ROOT, assert_safe, clean_env, free_port, load_server_module
 from test_runtime_env import load_runtime_env, third_party_imports
 
@@ -341,6 +343,32 @@ class WheelInstall(unittest.TestCase):
         self.assertIn("lesto = lesto.cli:main", entry)
         self.assertTrue(any(n.endswith(".dist-info/licenses/LICENSE") for n in names))
         self.assertTrue(any(n.endswith(".dist-info/licenses/NOTICE") for n in names))
+
+    def test_the_long_description_has_no_relative_link_or_image(self):
+        """TKT-283: the description is the PyPI project page, where `docs/mcp.md` or `docs/images/board.png` leads
+        nowhere. What the wheel and the sdist carry is the README, in Markdown, with absolute targets only."""
+        out = self.tmp / "sdist-description"
+        r = subprocess.run([self.build_py, "-m", "hatchling", "build", "-t", "sdist", "-d", str(out)], cwd=ROOT,
+                           capture_output=True, text=True, timeout=300, env=clean_env())
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        (sdist,) = out.glob("lesto-*.tar.gz")
+        with tarfile.open(sdist) as tf:
+            (pkg_info,) = [n for n in tf.getnames() if n.count("/") == 1 and n.endswith("/PKG-INFO")]
+            metadata = {"sdist PKG-INFO": tf.extractfile(pkg_info).read().decode("utf-8")}
+        with zipfile.ZipFile(self.wheel) as z:
+            (info,) = [n for n in z.namelist() if n.endswith(".dist-info/METADATA")]
+            metadata["wheel METADATA"] = z.read(info).decode("utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for name, raw in metadata.items():
+            with self.subTest(name):
+                message = email.message_from_string(raw)
+                # what `twine check` wants: a content type an index can render, and a description
+                self.assertEqual(message["Description-Content-Type"], "text/markdown")
+                self.assertIsNone(message["Description"], "the description is the body, not a folded header")
+                description = message.get_payload()
+                self.assertEqual(description.strip(), readme.strip())
+                self.assertEqual(doc_links.relative_targets(description), [])
+                self.assertIn(doc_links.RAW + "docs/images/board.png", doc_links.targets(description))
 
     def test_sdist_has_no_frontend_tooling(self):
         """ADR-0011, TKT-128: built from this checkout, which may hold node_modules/ from bin/typecheck."""

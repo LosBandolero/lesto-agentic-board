@@ -13,12 +13,17 @@ page.
 
 ## [Unreleased]
 
+## [0.6.6] - 2026-12-22
+
 ### Changed
 - **New checkout installs use lesto names** (TKT-240): `bin/install-service` writes `lesto-checkout.service` (Linux)
   or `com.lesto.checkout` (macOS). A service that is already installed as `baton.service` / `com.baton.server` keeps
   its name; `bin/restart` and `bin/restore` handle both. **Upgrading:** nothing to do.
 
 ### Fixed
+- **README links and images work on the PyPI project page** (TKT-283). The README is the package's long description,
+  and its relative links and images led nowhere there. They are now absolute links to the public repository's `main`
+  branch. **Upgrading:** nothing to do.
 - **`lesto projects` says `1 ticket`** (TKT-275), not `1 tickets`, for a project with one ticket.
 - **Docs: what `claude mcp list` shows after registering the MCP server** (TKT-273). In a folder where Claude Code
   has not been used yet it prints "Not checked (folder not trusted)" and not "Connected"; README and
@@ -48,6 +53,13 @@ page.
   checkout's `server.py`, whatever port it is on. Both scripts leave a service of another checkout alone.
 
 ### Added
+- **A workflow that publishes the package** (TKT-282): `.github/workflows/publish.yml` builds the sdist and the
+  wheel the way the CI's wheel job does and uploads them with PyPI's trusted publishing, so there is no API token or
+  secret anywhere. Publishing a GitHub release uploads to PyPI; a manual run uploads to TestPyPI. Before any
+  upload, `ci/publish-check` refuses unless the version is `MAJOR.MINOR.PATCH`, the files are exactly that
+  version's and the release tag is `v<VERSION>`, and `ci/publish-smoke` installs the wheel into a fresh venv and
+  starts `lesto serve`. `id-token: write` is on the two upload jobs only, every action is pinned to a commit, and
+  every job is guarded by the public repository's name. **It has not run yet, and Lesto is not on PyPI yet.**
 - **User accounts, sessions and roles** (TKT-243, TKT-244, ADR-0017): `viewer`, `member` and `admin` users, created
   with `lesto user add NAME --local`; a session cookie for the board and `/api/v1`; tokens that belong to a user; a
   login throttle, a connection cap and a request timeout. New settings: `LESTO_AUTH`, `LESTO_SESSION_IDLE_DAYS`,
@@ -232,6 +244,7 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/commits/main
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...HEAD
+[0.6.6]: https://github.com/LosBandolero/lesto-agentic-board/releases/tag/v0.6.6
 [0.2.0]: #020---2026-11-13
 [0.1.0]: #010---2026-11-10

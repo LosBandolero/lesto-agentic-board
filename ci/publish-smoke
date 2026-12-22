@@ -1,0 +1,69 @@
+#!/bin/sh
+# The wheel that is about to be uploaded works (TKT-282, .github/workflows/publish.yml): ci/publish-smoke [PYTHON]
+#
+# Installs dist/lesto-<VERSION>-py3-none-any.whl into a fresh venv, with the server's dependencies from the
+# hash-pinned requirements/runtime.lock (needs the network), then from an empty folder:
+#   - `lesto --version` prints `lesto <VERSION>`
+#   - `lesto serve` on a free port with a temporary data folder answers /api/health with ok and that version
+#
+# tests/test_packaging.py tests a wheel it builds itself; this one tests the very file in dist/.
+# Everything it writes is in a temporary folder, removed at the end. Exit 0: it works. Exit 1: it does not.
+set -eu
+cd "$(dirname "$0")/.."
+root=$PWD
+py=${1:-python3}
+version=$(cat VERSION)
+wheel="$root/dist/lesto-$version-py3-none-any.whl"
+[ -f "$wheel" ] || { echo "ci/publish-smoke: no $wheel: build first" >&2; exit 1; }
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/lesto-publish-smoke.XXXXXX")
+pid=""
+cleanup() {
+  [ -z "$pid" ] || kill "$pid" 2>/dev/null || true
+  [ -z "$pid" ] || wait "$pid" 2>/dev/null || true
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM
+
+"$py" -m venv "$tmp/venv"
+vpy="$tmp/venv/bin/python"
+"$vpy" -m pip install --require-hashes --no-input --disable-pip-version-check -r "$root/requirements/runtime.lock"
+"$vpy" -m pip install --no-deps --no-index --no-input --disable-pip-version-check "$wheel"
+
+# From here on nothing of the checkout is in reach: an empty folder, and no LESTO_*, BATON_* or TICKETING_* setting.
+for name in $(env | sed -nE 's/^((LESTO|BATON|TICKETING)_[A-Za-z0-9_]*)=.*/\1/p'); do unset "$name"; done
+mkdir "$tmp/run"
+cd "$tmp/run"
+
+got=$("$tmp/venv/bin/lesto" --version)
+[ "$got" = "lesto $version" ] || { echo "ci/publish-smoke: --version printed '$got', expected 'lesto $version'" >&2; exit 1; }
+
+port=$("$vpy" -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+"$tmp/venv/bin/lesto" serve --port "$port" --data-dir "$tmp/data" >"$tmp/serve.log" 2>&1 &
+pid=$!
+if ! "$vpy" - "http://127.0.0.1:$port/api/health" "$version" <<'EOF'
+import json, sys, time, urllib.request
+url, version = sys.argv[1:]
+last = "no answer"
+for _ in range(60):
+    try:
+        with urllib.request.urlopen(url, timeout=2) as r:
+            health = json.load(r)
+        if health.get("ok") is True and health.get("version") == version:
+            sys.exit(0)
+        last = f"answered {health!r}"
+        break
+    except OSError as e:
+        last = str(e)
+        time.sleep(0.5)
+sys.exit(f"ci/publish-smoke: {url}: {last}")
+EOF
+then
+  echo "--- lesto serve said:" >&2
+  cat "$tmp/serve.log" >&2
+  exit 1
+fi
+[ -f "$tmp/data/lesto.db" ] || { echo "ci/publish-smoke: lesto serve made no $tmp/data/lesto.db" >&2; exit 1; }
+
+echo "ci/publish-smoke: $(basename "$wheel") installs; lesto --version and lesto serve (/api/health) answer $version"
