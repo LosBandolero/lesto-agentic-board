@@ -16,9 +16,21 @@ SCRIPTS = ("bin/install-service", "bin/restore", "packaging/pr-vm/guest-run.sh")
 # TKT-286: the CI scripts, all POSIX sh. A comment in ci/test-macos that began "# shellcheck on PATH ..." was read
 # by shellcheck as a directive (SC1073/SC1072) and no test saw it.
 SH_SCRIPTS = ("ci/dco", "ci/find-python", "ci/publish-check", "ci/publish-smoke", "ci/test-macos", "ci/wheel")
+# TKT-291: ci/test-macos is private-only (foreman.yml's test step; bin/export-public.manifest removes it), so the public
+# tree has no such file. A private-only script is linted where it exists; in the private tree, which has the export
+# manifest, every declared script must exist, so a deleted or renamed one cannot drop out of the lint unnoticed.
+PRIVATE_ONLY = ("ci/test-macos",)
+IS_PRIVATE_TREE = (ROOT / "bin" / "export-public.manifest").exists()
+SH_SCRIPTS = tuple(n for n in SH_SCRIPTS if n not in PRIVATE_ONLY or (ROOT / n).exists())
 
 
 class Lint(unittest.TestCase):
+    @unittest.skipUnless(IS_PRIVATE_TREE, "the public tree has no private-only scripts")
+    def test_private_only_scripts_exist_in_the_private_tree(self):
+        for name in PRIVATE_ONLY:
+            with self.subTest(name):
+                self.assertTrue((ROOT / name).is_file(), f"{name} is gone: drop it from PRIVATE_ONLY and the manifest")
+
     def test_bash_syntax(self):
         for name in SCRIPTS:
             with self.subTest(name):
