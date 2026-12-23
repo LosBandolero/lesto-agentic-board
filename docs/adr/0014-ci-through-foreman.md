@@ -4,8 +4,8 @@
 - Date: 2026-12-04
 - Deciders: the owner (decisions of 2026-12-04), sre-engineer (draft), software-architect (approval)
 - Tickets: epic TKT-216; TKT-217 (this change), TKT-218 (what Lesto needs from Foreman)
-- **Supersedes [ADR-0012](0012-ci-cd-on-local-jenkins.md)** (CI/CD on a local Jenkins). Removing GitHub Actions,
-  which 0012 also decided, stands.
+- **Supersedes ADR-0012** (CI/CD on a local Jenkins; that record is kept in the maintainer's private archive, not
+  in the public repository). Removing GitHub Actions, which 0012 also decided, stands.
 
 ## Context
 

@@ -658,7 +658,7 @@ class OptionalPortraitTests(unittest.TestCase):
     serves none, and LESTO_FACES_DIR can point at a folder outside the repo (relative to the DB's folder)."""
 
     def test_empty_or_off_means_no_photos(self):
-        for faces in ("nofaces", "off", ""):
+        for faces in ("nofaces", "missing", "off", ""):  # "missing": a folder that isn't there, like static/faces in a public checkout (TKT-290)
             with self.subTest(faces=faces):
                 srv = Server(extra_env={"LESTO_FACES_DIR": faces})
                 self.addCleanup(srv.cleanup)

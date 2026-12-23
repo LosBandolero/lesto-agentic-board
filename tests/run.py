@@ -18,7 +18,15 @@ Two options for CI (TKT-149), taken out before the rest goes to unittest:
     --require TEXT     fail unless a test whose id contains TEXT ran and none such was skipped (repeatable),
                        e.g. --require test_ui_logic (a JS shell was found), --require WheelInstall (hatchling was),
                        --require test_shellcheck (shellcheck was)
+
+Leaks fail the run (TKT-287). bin/test turns ResourceWarning into an error, but a warning raised while an object
+is being finalized can't fail anything: Python prints "Exception ignored ... ResourceWarning: unclosed socket"
+and carries on. LeakWatch catches those, and Result collects garbage around every test, so an unclosed socket or
+file is an error of the test that left it, on every run alike, not a line that shows up when the collector
+happens to run. To see where a leaked object was created, print the warnings instead of raising them:
+`.venv/bin/python -X tracemalloc=10 -W always::ResourceWarning tests/run.py -k that_test`.
 """
+import gc
 import os
 import sys
 import time
@@ -40,8 +48,41 @@ def expected_sqlite_only():
     return {ln.strip() for ln in lines if ln.strip() and not ln.lstrip().startswith("#")}
 
 
+class LeakWatch:
+    """Collects the ResourceWarnings Python could only report as "Exception ignored": those raised (the filter
+    is `error`) while an object was finalized. Anything else unraisable goes to the hook that was there before."""
+
+    def __init__(self):
+        self.found = []
+        self._previous = []
+
+    def __enter__(self):
+        self._previous.append(sys.unraisablehook)
+        sys.unraisablehook = self._hook
+        return self
+
+    def __exit__(self, *exc):
+        sys.unraisablehook = self._previous.pop()
+
+    def _hook(self, unraisable):
+        if not isinstance(unraisable.exc_value, ResourceWarning):
+            return self._previous[0](unraisable)
+        self.found.append(f"ResourceWarning: {unraisable.exc_value}")  # text only: never keep the object alive
+
+    def take(self):
+        """What was found since the last call, after a full collection: an object in a reference cycle (a
+        socket held by its server's handler, say) is finalized only by the collector."""
+        gc.collect()
+        found, self.found = self.found, []
+        return found
+
+
+LEAKS = LeakWatch()
+
+
 class Result(unittest.TextTestResult):
-    """Remembers every test it started, so the gate can tell which tagged tests ran."""
+    """Remembers every test it started, so the gate can tell which tagged tests ran, and reports what a test
+    left unclosed as an error of that test (inside `with LEAKS`)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -50,11 +91,17 @@ class Result(unittest.TextTestResult):
         self._t0 = {}
 
     def startTest(self, test):
+        self.add_leaks(test, "before this test started (a class or module fixture, or an import)")
         super().startTest(test)
         self.started.append(test)
         self._t0[id(test)] = time.monotonic()
 
+    def add_leaks(self, test, when):
+        for text in LEAKS.take():
+            self.errors.append((test, f"RESOURCE LEAK found {when}:\n{text}\n"))
+
     def stopTest(self, test):
+        self.add_leaks(test, "after this test")
         super().stopTest(test)
         if id(test) in self._t0:
             self.durations[id(test)] = time.monotonic() - self._t0.pop(id(test))
@@ -171,8 +218,12 @@ def split_options(argv):
 def main(argv):
     junit, require, argv = split_options(argv)
     t0 = time.monotonic()
-    prog = unittest.main(module=None, argv=["bin/test", "discover", "-s", str(HERE), "-t", str(HERE), *argv],
-                         testRunner=Runner, exit=False)
+    with LEAKS:
+        prog = unittest.main(module=None, argv=["bin/test", "discover", "-s", str(HERE), "-t", str(HERE), *argv],
+                             testRunner=Runner, exit=False)
+        late = LEAKS.take()  # left by the last class's or module's teardown: no test to pin them on
+    for text in late:
+        print(f"RESOURCE LEAK found after the last test:\n{text}", file=sys.stderr)
     summary, problems = postgres_gate(prog.result, os.environ.get(harness.REQUIRE_POSTGRES_VAR) == "1")
     if summary:
         print(summary, file=sys.stderr)
@@ -184,7 +235,7 @@ def main(argv):
     if junit:
         os.makedirs(os.path.dirname(os.path.abspath(junit)), exist_ok=True)
         junit_xml(prog.result, time.monotonic() - t0).write(junit, encoding="utf-8", xml_declaration=True)
-    return 0 if prog.result.wasSuccessful() and not problems and not required else 1
+    return 0 if prog.result.wasSuccessful() and not problems and not required and not late else 1
 
 
 if __name__ == "__main__":

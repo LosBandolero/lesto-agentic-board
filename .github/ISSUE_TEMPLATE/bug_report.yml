@@ -1,0 +1,90 @@
+name: Bug report
+description: Something in Lesto does not work as the docs or the board say it should.
+title: "Bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. Lesto is maintained by one person in a few hours a week, so a report that can be
+        reproduced gets fixed much sooner.
+
+        **Not here:** a security problem goes to "Security vulnerability" in the chooser (private), a question to
+        Discussions, an install that fails to "Install help".
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you did, what you expected and what you got instead. Steps that reproduce it help most.
+      placeholder: |
+        1. Started the server with ...
+        2. Ran / clicked ...
+        3. Expected ..., got ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lesto version
+      description: The output of `lesto --version` (in a clone, `bin/lesto --version` or the `VERSION` file). The board's sidebar shows it too.
+      placeholder: "0.6.8"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is Lesto installed?
+      options:
+        - PyPI with pipx (pipx install lesto)
+        - PyPI with pip in a virtual environment
+        - uvx (uvx lesto serve)
+        - A clone of the repository (bin/setup)
+        - The release zip (install.sh)
+        - Something else (say what below)
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Python
+      description: The OS with its version and CPU, and the output of `python3 --version`.
+      placeholder: "Ubuntu 24.04 x86_64, Python 3.12.3"
+    validations:
+      required: true
+  - type: dropdown
+    id: started
+    attributes:
+      label: How was the server started?
+      options:
+        - In a terminal (lesto serve, uvx lesto serve or bin/start)
+        - As a service (systemd or launchd)
+        - Something else (say what below)
+        - It is not about the server
+    validations:
+      required: true
+  - type: dropdown
+    id: database
+    attributes:
+      label: Database
+      options:
+        - SQLite (the default)
+        - PostgreSQL
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and output
+      description: |
+        The error as text, and the lines of `logs/server.log` (in the data folder) from around that time.
+        **Remove API tokens, passwords, hostnames and personal data first: this issue is public.**
+      render: text
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Settings you changed (`config.env`, `LESTO_*` variables, a reverse proxy), the browser for a board problem, the agent client for an MCP problem.
+    validations:
+      required: false

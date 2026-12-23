@@ -264,7 +264,8 @@ class Workflow(unittest.TestCase):
     def test_there_are_exactly_two_workflows(self):
         """Another file would be another set of triggers that nothing here reads."""
         self.assertEqual(sorted(p.name for p in WORKFLOWS.iterdir()), ["ci.yml", "publish.yml"])
-        self.assertEqual(sorted(p.name for p in (ROOT / ".github").iterdir()), ["workflows"])
+        # ISSUE_TEMPLATE holds issue forms, which start nothing (tests/test_issue_templates.py, TKT-289)
+        self.assertEqual(sorted(p.name for p in (ROOT / ".github").iterdir()), ["ISSUE_TEMPLATE", "workflows"])
 
     def test_the_guard_names_the_public_repository_and_cannot_match_the_private_one(self):
         self.assertNotEqual(PUBLIC_REPO, PRIVATE_REPO)

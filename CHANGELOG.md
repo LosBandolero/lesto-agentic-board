@@ -13,6 +13,32 @@ page.
 
 ## [Unreleased]
 
+## [0.6.9] - 2026-12-23
+
+### Added
+- **Issue forms in the public repository** (TKT-289): `.github/ISSUE_TEMPLATE/` has a form for a bug, a feature
+  request and an install that fails. They ask for the version (`lesto --version`), how Lesto is installed, the OS and
+  how the server was started, and warn to remove tokens and personal data from pasted logs. The chooser sends
+  questions to Discussions (Q&A) and vulnerabilities to private reporting; blank issues are off.
+- **README: an install route that needs neither pipx nor uv** (TKT-289):
+  `python3 -m venv ~/lesto-venv && ~/lesto-venv/bin/pip install lesto && ~/lesto-venv/bin/lesto serve`, next to the
+  pipx and uvx lines (also in `docs/reference.md`). On Debian or Ubuntu it needs `python3-venv`.
+
+### Fixed
+- **README, Status:** "published packages" is no longer listed as not built; the package is on PyPI since 0.6.6
+  (TKT-289).
+
+### Changed
+- **ADR-0012 (CI/CD on a local Jenkins) is no longer in the public repository** (TKT-288). It recorded the
+  maintainer's retired CI machine and was superseded by ADR-0014; the ADR index keeps its number, title and status
+  without a link. Two docs lost a line about the maintainer's own setup. **Upgrading:** nothing to do.
+- **The provenance note in `static/faces/` is no longer in the public repository** (TKT-290). It was the
+  maintainer's record of portrait photos that were removed long ago; Lesto ships no photos and draws every face.
+  The reference no longer points at the file. **Upgrading:** nothing to do.
+
+### Upgrading
+- Nothing to do: docs, issue forms and test-runner changes only.
+
 ## [0.6.8] - 2026-12-23
 
 ### Fixed
@@ -288,7 +314,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...HEAD
+[0.6.9]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/LosBandolero/lesto-agentic-board/releases/tag/v0.6.6

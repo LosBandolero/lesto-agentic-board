@@ -1,0 +1,77 @@
+name: Install help
+description: Installing, starting or upgrading Lesto fails, or the docs for it are wrong or unclear.
+title: "Install: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        An install that fails is a bug in Lesto or in its docs, so it belongs here. Say which instructions you
+        followed and where they stopped working.
+
+        **Not here:** a question about using Lesto goes to Discussions, a security problem to "Security
+        vulnerability" in the chooser (private).
+  - type: dropdown
+    id: install
+    attributes:
+      label: Which way did you install?
+      options:
+        - PyPI with pipx (pipx install lesto)
+        - PyPI with pip in a virtual environment
+        - uvx (uvx lesto serve)
+        - A clone of the repository (bin/setup)
+        - The release zip (install.sh)
+        - Something else (say what below)
+    validations:
+      required: true
+  - type: textarea
+    id: commands
+    attributes:
+      label: The commands you ran and what they printed
+      description: |
+        Copy the commands and their full output as text, from the first one that failed.
+        **Remove API tokens, passwords, hostnames and personal data first: this issue is public.**
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lesto version
+      description: The output of `lesto --version` if it got that far, or the version you tried to install.
+      placeholder: "0.6.8"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and Python
+      description: The OS with its version and CPU, the output of `python3 --version`, and `pipx --version` or `uv --version` if you used one.
+      placeholder: "macOS 15.2 arm64, Python 3.13.1, pipx 1.7.1"
+    validations:
+      required: true
+  - type: dropdown
+    id: started
+    attributes:
+      label: How was the server started?
+      options:
+        - It did not get that far
+        - In a terminal (lesto serve, uvx lesto serve or bin/start)
+        - As a service (systemd or launchd)
+        - Something else (say what below)
+    validations:
+      required: true
+  - type: input
+    id: docs
+    attributes:
+      label: Which instructions did you follow?
+      description: The page and section, for example "README, Quickstart, step 1".
+    validations:
+      required: false
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: A proxy, an offline or restricted machine, an older install on the same machine, what you already tried.
+    validations:
+      required: false

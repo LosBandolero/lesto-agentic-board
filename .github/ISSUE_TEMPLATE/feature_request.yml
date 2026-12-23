@@ -1,0 +1,68 @@
+name: Feature request
+description: Something Lesto should do, or do differently.
+title: "Feature: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Lesto is maintained by one person in a few hours a week, so no dates are promised. The README's Status
+        section lists what is known to be missing.
+
+        **Not here:** a question goes to Discussions, and so does an idea you would like to talk over first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation and what gets in the way today. The problem matters more than the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What would help?
+      description: What you would like Lesto to do. A command, an API call or a sketch of the screen is welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do instead today?
+      description: A workaround, another tool, or nothing.
+    validations:
+      required: false
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part of Lesto?
+      options:
+        - The board (web app)
+        - Agents over MCP
+        - The REST API
+        - The CLI
+        - Installing, running, backups
+        - Docs
+        - Not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lesto version
+      description: The output of `lesto --version`, so we know what you already have.
+      placeholder: "0.6.8"
+    validations:
+      required: false
+  - type: dropdown
+    id: install
+    attributes:
+      label: How is Lesto installed?
+      options:
+        - PyPI with pipx (pipx install lesto)
+        - PyPI with pip in a virtual environment
+        - uvx (uvx lesto serve)
+        - A clone of the repository (bin/setup)
+        - The release zip (install.sh)
+        - Not installed yet
+    validations:
+      required: false

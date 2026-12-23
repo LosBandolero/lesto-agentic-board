@@ -224,7 +224,7 @@ the SQLite checks on temp directories, the switch rules, and the module's promis
 `@postgres_only` (an empty database then built by Alembic alone, Lesto's own, a foreign table, wrong password,
 missing database, closed port, a role without `CREATE`) use **throwaway databases and roles on the CI Postgres**
 through the harness (`LESTO_TEST_DATABASE_URL`, a local server and a `lesto_test*` database) and are skipped
-cleanly on a SQLite run. Nothing here touches the live board, `data/` or iCloud.
+cleanly on a SQLite run. Nothing here touches a running board or its `data/`.
 
 ## 6. For the implementer of `lesto setup` (TKT-196)
 

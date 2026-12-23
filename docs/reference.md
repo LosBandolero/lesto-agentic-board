@@ -123,6 +123,10 @@ lesto board DEMO                           # every CLI command, as bin/lesto
 .venv/bin/python -m pip wheel --no-deps -w dist .   # just the wheel, from a checkout after bin/setup (fetches hatchling)
 ```
 
+With neither pipx nor uv, a virtual environment does the same and installs nothing outside its folder:
+`python3 -m venv ~/lesto-venv && ~/lesto-venv/bin/pip install lesto`, then `~/lesto-venv/bin/lesto serve` (on
+Debian or Ubuntu, `sudo apt install python3-venv` first; upgrade with `~/lesto-venv/bin/pip install --upgrade lesto`).
+
 What PyPI installs is the `lesto` command only: no `bin/` scripts, no installer and no service (below).
 
 - **Data:** an install keeps its DB, `config.env`, snapshots and logs in the platform data dir
@@ -612,9 +616,9 @@ role (`Maya (qa-manual-engineer)`); cards then show the name next to the face. P
 `senior-developer-a` stay face-only.
 
 **Portrait photos** (optional): a name with `<name>.jpg` (192px) and `<name>-bust.jpg` (384px) in the faces folder
-shows the photo instead of the drawn face. The folder is `static/faces/` unless `LESTO_FACES_DIR` names another one
+shows the photo instead of the drawn face. The folder is `static/faces/` (create it; Lesto ships without one) unless `LESTO_FACES_DIR` names another one
 (relative to the data dir, e.g. `faces` in `config.env`). Set it to `off` for no photos. Without photos every face
-is the drawn one. No photos are bundled; see `static/faces/PROVENANCE.md` (TKT-59).
+is the drawn one. No photos are bundled with Lesto (TKT-59).
 
 **As an app**: Lesto is an installable web app (`/manifest.webmanifest`). On iPhone: open it in Safari, Share → Add
 to Home Screen. In Chrome or Edge on a laptop: the install icon in the address bar. It opens in its own window

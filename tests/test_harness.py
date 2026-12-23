@@ -5,8 +5,11 @@ that is at head. tests/run.py's gate is tested here too, so CI's Postgres job ca
 import json
 import os
 import shutil
+import socket
+import sys
 import tempfile
 import unittest
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -358,6 +361,85 @@ class CiOptions(unittest.TestCase):
         d = tmpdir(self)
         run.junit_xml(result, 1.5).write(d / "r.xml", encoding="utf-8", xml_declaration=True)
         self.assertTrue((d / "r.xml").read_text().startswith("<?xml"))
+
+
+class LeakGuard(unittest.TestCase):
+    """TKT-287: a socket or file a test leaves open fails that test. Python can only print such a warning
+    ("Exception ignored ... ResourceWarning: unclosed socket"), and only when the object happens to be collected,
+    so the runner collects after every test and turns what it finds into an error."""
+
+    class Sample(unittest.TestCase):
+        def test_clean(self):
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", 0))
+
+        def test_leaves_a_socket(self):
+            socket.socket().bind(("127.0.0.1", 0))
+
+        def test_leaves_a_socket_in_a_cycle(self):
+            # what a server that is never closed looks like: only the collector finds it
+            holder = {"sock": socket.socket()}
+            holder["self"] = holder
+
+        def test_leaves_a_file(self):
+            open(os.devnull)  # noqa: SIM115
+
+    class LeakyClass(unittest.TestCase):
+        @classmethod
+        def setUpClass(cls):
+            socket.socket()
+
+        def test_first(self):
+            pass
+
+    def run_sample(self, cls):
+        suite = unittest.defaultTestLoader.loadTestsFromTestCase(cls)
+        with warnings.catch_warnings(), run.LEAKS, open(os.devnull, "w") as out:
+            warnings.simplefilter("error", ResourceWarning)  # bin/test's -W error::ResourceWarning
+            result = run.Runner(stream=out, verbosity=0).run(suite)
+            self.assertEqual(run.LEAKS.take(), [])  # each leak went to a test
+            return result
+
+    def test_a_leak_is_an_error_of_the_test_that_left_it(self):
+        result = self.run_sample(self.Sample)
+        errors = {t.id().rsplit(".", 1)[1]: text for t, text in result.errors}
+        self.assertEqual(sorted(errors), ["test_leaves_a_file", "test_leaves_a_socket",
+                                          "test_leaves_a_socket_in_a_cycle"], result.errors)
+        for name in ("test_leaves_a_socket", "test_leaves_a_socket_in_a_cycle"):
+            self.assertIn("RESOURCE LEAK found after this test", errors[name])
+            self.assertIn("unclosed <socket.socket", errors[name])
+        self.assertIn("unclosed file", errors["test_leaves_a_file"])
+        self.assertFalse(result.wasSuccessful())
+        self.assertEqual(result.testsRun, 4)
+
+    def test_a_fixture_leak_goes_to_the_next_test(self):
+        result = self.run_sample(self.LeakyClass)
+        self.assertEqual(len(result.errors), 1, result.errors)
+        self.assertIn("before this test started", result.errors[0][1])
+        self.assertTrue(result.errors[0][0].id().endswith("test_first"))
+
+    def test_a_leak_reaches_the_junit_report(self):
+        root = run.junit_xml(self.run_sample(self.Sample), 1.0).getroot()
+        self.assertEqual(root.get("errors"), "3")
+
+    def test_other_unraisable_exceptions_go_to_the_previous_hook(self):
+        seen = []
+        before = sys.unraisablehook
+        sys.unraisablehook = seen.append
+        try:
+            with run.LEAKS:
+                class Loud:
+                    def __del__(self):
+                        raise ValueError("not a leak")
+                Loud()
+                self.assertEqual(run.LEAKS.take(), [])
+            self.assertEqual(sys.unraisablehook, seen.append)  # put back on the way out
+        finally:
+            sys.unraisablehook = before
+        self.assertEqual([type(u.exc_value) for u in seen], [ValueError])
+
+    def test_bin_test_still_makes_resource_warnings_errors(self):
+        self.assertIn("-W error::ResourceWarning", (ROOT / "bin" / "test").read_text())
 
 
 @postgres_only("the harness's Postgres side: template, per-test databases, libpq isolation")

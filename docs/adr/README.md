@@ -20,7 +20,7 @@ Statuses: Proposed, Accepted, Superseded by ADR-NNNN, Deprecated.
 | [0009](0009-public-api-v1.md) | Public API v1 (route table in [`../api-v1.md`](../api-v1.md)) | Accepted | 2026-11-10 (TKT-103) |
 | [0010](0010-database-agnostic-storage.md) | Database-agnostic storage: SQLite default, PostgreSQL in M1, SQLAlchemy Core storage layer, Alembic migrations (amends 0001, 0002) | Accepted | 2026-11-10 |
 | [0011](0011-frontend-typescript-checking.md) | Type-check the web app with TypeScript's checker (JSDoc, `// @ts-check`, `.d.ts`, `tsc --noEmit`), no build step; Node is dev-only (amends 0001) | Accepted | 2026-11-11 (TKT-128) |
-| [0012](0012-ci-cd-on-local-jenkins.md) | CI/CD on a local Jenkins; GitHub Actions removed | Superseded by ADR-0014 | 2026-11-11 (TKT-146) |
+| 0012 | CI/CD on a local Jenkins; GitHub Actions removed. Retired: the record is kept in the maintainer's private archive, not in the public repository | Superseded by ADR-0014 | 2026-11-11 (TKT-146) |
 | [0013](0013-installer-and-service-architecture.md) | Installer and service architecture: one zip per OS and architecture with a bundled Python, `install.sh`/`uninstall.sh`, a system service as a dedicated account, the `lesto setup` wizard and credentials contract | Proposed | 2026-11-17 (TKT-192, epic TKT-190) |
 | [0014](0014-ci-through-foreman.md) | CI through Foreman, triggered by agents; Jenkins removed (supersedes 0012) | Accepted | 2026-12-05 (TKT-217) |
 | [0015](0015-notification-outbox-consumers.md) | Notification outbox consumers: a cursor per consumer on the events outbox; Telegram owner notifications (TKT-231) | Accepted | 2026-12-15 (TKT-231) |

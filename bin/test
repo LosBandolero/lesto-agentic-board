@@ -2,6 +2,7 @@
 # Run Lesto's test suite (stdlib unittest, throwaway servers on temp dirs + random ports).
 # Must pass before pushing to main. Extra args go to unittest, e.g. bin/test -k mirror
 # Uses the checkout's .venv (bin/setup) when its python runs, else python3. Never installs anything.
+# A socket or file a test leaves open fails that test (TKT-287, tests/run.py): -W error::ResourceWarning must stay.
 # LESTO_TEST_DATABASE_URL=postgresql://...@127.0.0.1/lesto_test runs it on Postgres too (TKT-123, tests/run.py).
 cd "$(dirname "$0")/.." || exit 1
 PY=python3

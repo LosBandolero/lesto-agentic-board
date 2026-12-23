@@ -83,7 +83,8 @@ class Readme(unittest.TestCase):
         for target in doc_links.targets(self.text):
             if doc_links.PUBLIC_REPO.lower() in target.lower() and not doc_links.repo_path(target):
                 with self.subTest(link=target):
-                    self.assertIn(target, (base, base + ".git", base + "/issues", base + "/releases",
+                    self.assertIn(target, (base, base + ".git", base + "/issues", base + "/issues/new/choose",
+                                           base + "/releases", base + "/discussions/categories/q-a",
                                            base + "/security/advisories/new"))
 
     def test_images_are_raw_files(self):

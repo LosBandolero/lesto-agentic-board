@@ -18,8 +18,10 @@ git clone https://github.com/LosBandolero/lesto-agentic-board.git lesto && cd le
 ```
 
 Or without a clone, from [PyPI](https://pypi.org/project/lesto/): `pipx install lesto && lesto serve`, or
-`uvx lesto serve` ([below](#or-as-a-package)). The package runs in the foreground; a service that starts by itself
-needs the clone or the release zip.
+`uvx lesto serve`, or with neither pipx nor uv
+`python3 -m venv ~/lesto-venv && ~/lesto-venv/bin/pip install lesto && ~/lesto-venv/bin/lesto serve`
+([below](#or-as-a-package)). The package runs in the foreground; a service that starts by itself needs the clone
+or the release zip.
 
 ## Quickstart (macOS or Linux, about 10 minutes)
 
@@ -170,6 +172,21 @@ lesto project-add DEMO "Demo project"   # and every other CLI command
 Or run it without installing, with [uv](https://docs.astral.sh/uv/): `uvx lesto serve` (`uvx lesto@0.6.6 serve`
 picks a version).
 
+Or with neither pipx nor uv, in a virtual environment of the Python you already have. Nothing is installed
+outside the `~/lesto-venv` folder:
+
+```bash
+python3 -m venv ~/lesto-venv                # needs Python 3.10 or newer: check with python3 --version
+~/lesto-venv/bin/pip install lesto          # with the PostgreSQL driver: ~/lesto-venv/bin/pip install 'lesto[postgres]'
+~/lesto-venv/bin/lesto serve                # the server, as above; every command is ~/lesto-venv/bin/lesto ...
+```
+
+On Debian or Ubuntu the first line needs the `venv` module, which is a separate package there:
+`sudo apt install python3-venv`. macOS's built-in `python3` (3.9) is too old for the second line; use a newer
+Python if you have one (`python3.13 -m venv ~/lesto-venv`). The MCP line for this install is
+`claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- ~/lesto-venv/bin/lesto mcp`. To upgrade:
+`~/lesto-venv/bin/pip install --upgrade lesto`; to remove it, delete the folder (your data is not in it).
+
 To install your clone's code instead of the published release: `pipx install "$PWD"` in the clone. To build a
 wheel, use the Python that `bin/setup` made (Debian's and Ubuntu's own `python3` has no pip):
 `.venv/bin/python -m pip wheel --no-deps -w dist . && pipx install dist/lesto-*.whl`.
@@ -319,11 +336,12 @@ before you update. The version is in the [`VERSION`][VERSION] file, `lesto --ver
 
 What exists: the board, agents over MCP, the REST API and CLI, API tokens, user accounts with three roles and web
 login, SQLite or PostgreSQL. Not built yet: user administration in the board, per-project roles, single sign-on, a
-Docker image, published packages. No dates are promised.
+Docker image. No dates are promised.
 
 ## Contributing and security
 
-Bugs and ideas go to [GitHub issues](https://github.com/LosBandolero/lesto-agentic-board/issues). See
+Bugs, ideas and trouble installing go to [GitHub issues](https://github.com/LosBandolero/lesto-agentic-board/issues/new/choose)
+(there is a form for each), questions to [Discussions](https://github.com/LosBandolero/lesto-agentic-board/discussions/categories/q-a). See
 [CONTRIBUTING.md] (setting up, running the tests with `bin/test`, DCO sign-off, no CLA, CI) and
 [SECURITY.md] (reporting vulnerabilities privately, supported versions, threat model). The `TKT-123`
 numbers in the docs and history are tickets on the maintainer's own Lesto board, which is not public; its workflow

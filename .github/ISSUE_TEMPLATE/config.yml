@@ -1,0 +1,10 @@
+# The chooser people see on "New issue" in the public repository (TKT-289). tests/test_issue_templates.py reads
+# this folder with its own small parser: keep to the YAML these files already use.
+blank_issues_enabled: false
+contact_links:
+  - name: Question or "how do I ...?"
+    url: https://github.com/LosBandolero/lesto-agentic-board/discussions/categories/q-a
+    about: Ask in Discussions (Q&A). Issues are for bugs, feature requests and installs that fail.
+  - name: Security vulnerability
+    url: https://github.com/LosBandolero/lesto-agentic-board/security/advisories/new
+    about: Report it privately, never in a public issue. Only the maintainer sees the report (see SECURITY.md).

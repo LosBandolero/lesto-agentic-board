@@ -20,7 +20,7 @@ inside four throwaway Linux VMs on the CI/dev Mac, one per supported distributio
   images (pinned and checksummed by Lima's own image templates) and real systemd.
 - **Out: x86_64 guests.** They would run under QEMU emulation: very slow (minutes per step, timeouts that mean
   nothing) and not what this script is built for. The x86_64 zip gets its one emulated full run by hand
-  (ADR-0013, TKT-204) or on real hardware if the owner provides it (TKT-192, Q4).
+  (ADR-0013, TKT-204) or on real x86_64 hardware when there is some (TKT-192).
 - **Out: macOS and Windows.** The macOS installer is tested in a macOS VM or on a clean Mac (ADR-0013); Windows is
   v1.1.0. Neither is Lima's job.
 - **Out: PostgreSQL.** The smoke uses the default SQLite install. The PostgreSQL leg needs the CI Postgres and is
