@@ -26,8 +26,8 @@ import urllib.request
 from pathlib import Path
 from unittest import mock
 
-from harness import (PYTHON, ROOT, Server, assert_safe, clean_env, free_port, load_server_module,
-                     sqlite_only)
+from harness import (PYTHON, ROOT, Server, assert_safe, bound_socket, clean_env, free_port,
+                     load_server_module, sqlite_only)
 
 FIXTURES = ROOT / "tests" / "fixtures" / "legacy"
 LEGACY = ("pre_tkt12.db", "pre_tkt18.db", "pre_workflow_id.db", "pre_tkt35.db", "ticketing.db", "extra_index.db")
@@ -499,8 +499,7 @@ class StartupOrder(unittest.TestCase):
             self.assertEqual(m.main(), 2)
         self.assertTrue(any("too old" in line for line in m.logs), m.logs)
         self.assertFalse(m.DB_PATH.exists())
-        with contextlib.closing(socket.socket()) as s:
-            s.bind(("127.0.0.1", port))  # free: it never bound
+        bound_socket(port, listen=False).close()  # free: it never bound
 
     def test_sqlite_version_rule(self):
         from lesto.storage import runner

@@ -16,7 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import PYTHON, ROOT, Server, assert_safe, clean_env, free_port, sqlite_only
+from harness import PYTHON, ROOT, Server, assert_safe, clean_env, free_port, other_case, sqlite_only
 
 RESTART = ROOT / "bin" / "restart"
 # Holds <argv[2]> the way a server holds its instance lock, and listens on <argv[1]>: everything a server of this
@@ -155,6 +155,33 @@ class BinRestart(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIsNone(self.srv.proc.poll(), "another checkout's server was stopped")
 
+    @unittest.skipUnless(other_case(ROOT), "needs a disk that ignores letter case (macOS)")
+    def test_the_checkout_path_typed_in_another_letter_case(self):
+        """TKT-269: `pwd -P` keeps the case that was typed, so the path differed as text from the server's."""
+        self.srv.start()
+        self.keep_alive()
+        old = self.srv.proc.pid
+        self.assert_restarted(self.restart(script=other_case(ROOT) / "bin" / "restart"), old)
+
+    def test_which_command_lines_run_this_checkouts_server(self):
+        """The shared check (bin/service-lib.sh) compares folders, not text: a path with spaces, a symlink to the
+        checkout and another letter case are this checkout; a neighbour, a missing folder and a relative path are
+        not."""
+        ours, other = self.tmp / "my checkout", self.tmp / "my checkout 2"
+        ours.mkdir()
+        other.mkdir()
+        (self.tmp / "link").symlink_to(ours)
+        yes = [f"python3 -u {ours}/server.py", f"/usr/bin/python3 {self.tmp}/link/server.py",
+               f"{ours}/.venv/bin/python -u {ours}/server.py --flag"]
+        if other_case(ours):
+            yes.append(f"python3 -u {other_case(ours)}/server.py")
+        no = [f"python3 -u {other}/server.py", f"python3 -u {self.tmp}/gone/server.py", "python3 -u server.py",
+              f"python3 -u {ours}/other.py", f"python3 {ours}", f"python3 -u {self.tmp}/my/server.py", ""]
+        script = 'DIR="$1"; . "$2"; shift 2; for c in "$@"; do cmd_runs_our_server "$c"; printf "%s " $?; done'
+        r = subprocess.run(["/bin/bash", "-c", script, "bash", str(ours), str(ROOT / "bin" / "service-lib.sh"),
+                            *yes, *no], cwd=self.tmp, env=self.env(), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.stdout.split(), ["0"] * len(yes) + ["1"] * len(no), r.stderr)
+
     def test_another_instance_of_this_checkout_is_left_alone(self):
         neighbour = Server(dialect="sqlite")
         self.addCleanup(neighbour.cleanup)
@@ -202,6 +229,14 @@ class BinRestart(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("systemctl --user restart lesto-checkout.service", self.calls.read_text())
         self.assertNotIn("restart baton.service", self.calls.read_text())
+
+    @unittest.skipUnless(other_case(ROOT), "needs a disk that ignores letter case (macOS)")
+    def test_linux_restarts_a_unit_whose_path_is_in_another_letter_case(self):
+        self.linux(other_case(ROOT))
+        self.srv.start()
+        r = self.restart(port=self.srv.port)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("systemctl --user restart baton.service", self.calls.read_text())
 
     def test_linux_leaves_another_checkouts_unit_alone(self):
         self.linux(self.tmp / "elsewhere")

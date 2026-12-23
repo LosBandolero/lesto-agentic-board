@@ -40,14 +40,25 @@ from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = sys.executable
+
+
+def other_case(path):
+    """`path` spelled in the other letter case, or None where that is not the same folder (a case-sensitive disk).
+    macOS disks usually ignore case, and a path typed in another case then reaches the same checkout (TKT-269)."""
+    swapped = Path(str(path).swapcase())
+    try:
+        return swapped if str(swapped) != str(path) and os.path.samefile(swapped, path) else None
+    except OSError:
+        return None
 PROD_PORT = 7777
 PROD_DATA = (ROOT / "data").resolve()
 ENV_PREFIXES = ("LESTO_", "BATON_", "TICKETING_")  # the server's settings prefixes, newest first (TKT-99)
 STRIPPED_PREFIXES = ENV_PREFIXES + ("PG",)  # plus libpq's PGHOST, PGUSER, PGPASSWORD, PGSERVICE, ... (A.4)
 # Set by systemd for everything a unit starts, and so inherited by a suite that runs under one (a GitHub Actions
-# runner is a systemd service). The server reads it as "started as a service" and keeps the 60 s back-off
-# (started_from_terminal), so a test server must not inherit it; a test that wants it passes it itself (TKT-277).
-STRIPPED_NAMES = ("INVOCATION_ID",)
+# runner is a systemd service). The server reads them to tell a service from a person at a terminal
+# (started_from_terminal), so a test server must not inherit them; a test that wants them passes them itself
+# (TKT-277, TKT-280).
+STRIPPED_NAMES = ("INVOCATION_ID", "SYSTEMD_EXEC_PID")
 MIRROR_KEYS = tuple(p + "MIRROR_DIR" for p in ENV_PREFIXES)
 # How long Server.start() waits for /api/health, and Server.request() for an answer (TKT-180). A healthy start
 # takes ~0.3 s here, but a CI agent at background QoS (E-cores only, throttled I/O) took over 15 s at times,
@@ -150,9 +161,29 @@ ICLOUD = _home_path("Library/Mobile Documents")
 FORBIDDEN = tuple(p for p in (PROD_DATA, ICLOUD, *_configured_mirrors()) if p is not None)
 
 
+# Where a linter may be when PATH has no package manager's bin, as in a Foreman step (the list of ci/find-python).
+TOOL_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin")
+
+
+def find_tool(name, path=None, dirs=TOOL_DIRS):
+    """The absolute path of an executable `name`: from PATH (or `path`), else from the fixed install
+    locations in `dirs`; None when it is in neither."""
+    found = shutil.which(name, path=path)
+    if found:
+        return found
+    for d in dirs:
+        candidate = os.path.join(d, name)
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+SHELLCHECK = find_tool("shellcheck")  # CI requires its tests: bin/test --require test_shellcheck (TKT-278)
+
+
 def clean_env(**extra):
-    """os.environ without any LESTO_/BATON_/TICKETING_ setting, libpq PG* variable or systemd's INVOCATION_ID,
-    plus `extra`."""
+    """os.environ without any LESTO_/BATON_/TICKETING_ setting, libpq PG* variable or systemd's INVOCATION_ID and
+    SYSTEMD_EXEC_PID, plus `extra`."""
     env = {k: v for k, v in os.environ.items() if not k.startswith(STRIPPED_PREFIXES) and k not in STRIPPED_NAMES}
     env.update({k: str(v) for k, v in extra.items()})
     return env
@@ -313,6 +344,41 @@ def free_port():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     assert port != PROD_PORT
+    return port
+
+
+def bound_socket(port, host="127.0.0.1", listen=True):
+    """A socket a test holds `port` with, bound the way the server and the wizard's port_free() bind
+    (SO_REUSEADDR). A plain bind is refused while an old connection on the port is in TIME_WAIT (and on macOS
+    while any connection uses it as its local port), which those two call free, so a test that asked "is it
+    free?" and then bound plainly failed at random with "Address already in use" (TKT-270). A listener on the
+    port still refuses this bind, on Linux and macOS alike. The caller closes it."""
+    assert port != PROD_PORT
+    s = socket.socket()
+    try:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        s.bind((host, port))
+        if listen:
+            s.listen(1)
+    except BaseException:
+        s.close()
+        raise
+    return s
+
+
+def time_wait_port(port=None):
+    """Leave 127.0.0.1:`port` (a fresh one unless given) with a closed connection in TIME_WAIT and nothing
+    listening, and return the port: what a stopped server leaves behind for 30 s (macOS) to 60 s (Linux). The
+    accepted side closes first, so the TIME_WAIT is on the listener's port; the listener sets SO_REUSEADDR, as the
+    server does, which is what lets Linux bind the port again with SO_REUSEADDR."""
+    with contextlib.closing(bound_socket(port or 0)) as listener:
+        port = listener.getsockname()[1]
+        with contextlib.closing(socket.create_connection(("127.0.0.1", port), timeout=10)) as client:
+            listener.settimeout(10)
+            accepted, _ = listener.accept()
+            accepted.close()  # the active close: this end goes to TIME_WAIT once the client has closed too
+            assert client.recv(1) == b""
     return port
 
 

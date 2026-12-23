@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from harness import PYTHON, ROOT, Server, assert_safe, clean_env, sqlite_only
+from harness import PYTHON, ROOT, Server, assert_safe, clean_env, other_case, sqlite_only
 
 V1 = "/api/v1"
 LESTO = ROOT / "bin" / "lesto"
@@ -301,6 +301,15 @@ class BinRestoreService(unittest.TestCase):
         uid = os.getuid()
         self.assertEqual(calls, [f"launchctl bootout gui/{uid}/com.lesto.checkout",
                                  f"launchctl bootstrap gui/{uid} {agents}/com.lesto.checkout.plist"])
+        self.assertEqual(self.restarted_keys(), ["OLD"])
+
+    @unittest.skipUnless(other_case(ROOT), "needs a disk that ignores letter case (macOS)")
+    def test_linux_stops_and_starts_a_unit_whose_path_is_in_another_letter_case(self):
+        """TKT-269: the same folder spelled in another case is this checkout's service."""
+        self.unit(other_case(ROOT))
+        r, calls = self.run_restore("linux")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("systemctl --user stop baton.service", calls)
         self.assertEqual(self.restarted_keys(), ["OLD"])
 
     def test_linux_leaves_another_checkouts_unit_alone(self):

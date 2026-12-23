@@ -126,8 +126,8 @@ record() {   # distro step status: only a known step and PASS|FAIL|SKIP are take
 }
 
 parse_results() {   # distro: reads guest output on stdin; takes only lines that are exactly RESULT <step> <status> [detail]
-    local d=$1 tag step status detail
-    while read -r tag step status detail; do
+    local d=$1 tag step status
+    while read -r tag step status _; do
         [ "$tag" = RESULT ] || continue
         record "$d" "$step" "$status"
     done
@@ -149,7 +149,7 @@ smoke_one() {   # distro zip -> fills RES_<distro>_<step> variables
     for phase in unpack install check repair uninstall purge; do
         out=$(guest "$n" "$phase" 2>&1); rc=$?
         printf '== %s (exit %s)\n%s\n' "$phase" "$rc" "$out" >>"$log"
-        printf '%s\n' "$out" | parse_results "$d"
+        parse_results "$d" <<<"$out"   # not a pipe: that would run it in a subshell and lose the RES_ variables (TKT-281)
         # no usable unpack: nothing to install, check or remove; stop here instead of falling through
         if [ "$phase" = unpack ] && [ "$rc" != 0 ]; then
             warn "  $d: the zip could not be unpacked in the VM (see $log)"; record "$d" install FAIL; return

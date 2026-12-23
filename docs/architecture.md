@@ -205,10 +205,12 @@ transaction is fsync'd before the API call returns. Engines use `hide_parameters
 
 0. Refuse a non-loopback `LESTO_HOST` without `LESTO_ALLOW_REMOTE=1` (exit 2, TKT-57).
 1. Bind the port. If that fails (another instance owns it), log, sleep 60 s and exit 1, without
-   touching the DB. launchd's `KeepAlive` retries later. Run from a terminal (stdin is a TTY and no systemd
-   `INVOCATION_ID`), it exits 1 at once with a hint instead (TKT-177): the running Lesto may be this one; a
-   second instance needs its own `LESTO_PORT` and `LESTO_DATA_DIR`, and the clients `LESTO_URL`. The instance-lock
-   refusal (step 3) does the same in a terminal.
+   touching the DB. launchd's `KeepAlive` retries later. Run from a terminal, it exits 1 at once with a hint
+   instead (TKT-177): the running Lesto may be this one; a second instance needs its own `LESTO_PORT` and
+   `LESTO_DATA_DIR`, and the clients `LESTO_URL`. The instance-lock refusal (step 3) does the same in a terminal.
+   "A terminal" means stdin is a TTY and the server is not a systemd unit's own process: with `INVOCATION_ID`
+   set, `SYSTEMD_EXEC_PID` (systemd 248+) names neither the server nor its parent. A desktop terminal that a
+   user unit started inherits both variables and still counts as a terminal (TKT-280).
 2. `migrate_legacy_db`: rename `data/baton.db`, else `data/ticketing.db` (+ `-wal`, `-shm`, main file last) to
    `data/lesto.db` once, only at the default location (TKT-15, TKT-99).
 3. `recover_if_needed`: if the DB file exists and `db_is_healthy` passes (`PRAGMA integrity_check`

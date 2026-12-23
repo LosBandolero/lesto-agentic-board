@@ -50,7 +50,8 @@ FORBIDDEN = ("pull_request", "schedule", "cron", "workflow_dispatch", "workflow_
 MUST_RUN = {
     "dco": ("fetch-depth: 0", "- run: ci/dco"),
     "typecheck": ("- run: bin/typecheck",),
-    "test": ('python: ["3.10", "3.13"]', "bin/setup --python", "- run: bin/test --require test_ui_logic"),
+    "test": ('python: ["3.10", "3.13"]', "bin/setup --python", "&& shellcheck --version",
+             "- run: bin/test --require test_ui_logic --require test_shellcheck"),
     "postgres": ('python: ["3.10", "3.13"]', "bin/setup --postgres --python", 'LESTO_TEST_REQUIRE_POSTGRES: "1"',
                  "LESTO_TEST_DATABASE_URL: postgresql://", "@127.0.0.1:5432/lesto_test",
                  "- run: bin/test --require test_ui_logic"),
@@ -372,7 +373,10 @@ class Mutations(unittest.TestCase):
         self.breach("    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "does not run on ubuntu-24.04")
         self.breach("    timeout-minutes: 5\n", "", "job dco: no timeout")
         self.breach("@sha256:", ":", "an image without a version and digest")
-        self.breach(" --require test_ui_logic\n", "\n", "job test: '- run: bin/test --require test_ui_logic' is gone")
+        self.breach(" --require test_ui_logic --require test_shellcheck\n", "\n",
+                    "job test: '- run: bin/test --require test_ui_logic --require test_shellcheck' is gone")
+        self.breach(" --require test_shellcheck\n", "\n", "job test:")   # TKT-278: the lints may not skip
+        self.breach(" && shellcheck --version\n", "\n", "job test: '&& shellcheck --version' is gone")
         self.breach('      LESTO_TEST_REQUIRE_POSTGRES: "1"\n', "", "job postgres:")
         self.breach(" --require WheelInstall", "", "job wheel:")
         self.breach('        python: ["3.10", "3.13"]', '        python: ["3.13"]', "job test:")

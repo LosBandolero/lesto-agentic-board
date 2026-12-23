@@ -16,7 +16,8 @@ Two options for CI (TKT-149), taken out before the rest goes to unittest:
 
     --junit-xml PATH   also write the results as JUnit XML (for foreman.yml's junit reports); stdlib only
     --require TEXT     fail unless a test whose id contains TEXT ran and none such was skipped (repeatable),
-                       e.g. --require test_ui_logic (a JS shell was found), --require WheelInstall (hatchling was)
+                       e.g. --require test_ui_logic (a JS shell was found), --require WheelInstall (hatchling was),
+                       --require test_shellcheck (shellcheck was)
 """
 import os
 import sys

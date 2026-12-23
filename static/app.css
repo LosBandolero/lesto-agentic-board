@@ -531,6 +531,8 @@ body.feed-open .feed { transform: none; visibility: visible; transition: transfo
 .gs-cmd code { flex: 1; min-width: 0; font-size: 12.5px; line-height: 1.6; overflow-wrap: anywhere; color: var(--text); }
 .gs-cmd .nw { white-space: nowrap; }  /* never `-` / `- lesto` across lines */
 dialog:not(.sheet) > .dlg-wrap { width: min(640px, 94vw); }
+.gs-cmd + .gs-which { margin-top: 12px; }  /* the second of two commands (install kind unknown, TKT-285) */
+.gs-cmd + .gs-note { margin-top: 8px; }
 .gs-links { font-size: 13px; }
 .gs-snippet { margin: 4px 0 8px; }
 .gs-snippet summary { cursor: pointer; color: var(--text-2); font-size: 13px; padding: 4px 0; }

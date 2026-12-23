@@ -91,6 +91,9 @@ export interface MetaUi {
   statuses: Status[];
   /** Status id -> label across every workflow (feed text for statuses not in the open project's workflow). */
   status_labels: Record<string, string>;
+  /** How this install's MCP server is started (TKT-285): `lesto mcp` for a package, `python3 <path>/mcp_server.py`
+   * for a checkout (`command` is left out there without the read scope). An older server sends none. */
+  mcp?: { install?: string; command?: string[] };
 }
 
 export interface Meta {

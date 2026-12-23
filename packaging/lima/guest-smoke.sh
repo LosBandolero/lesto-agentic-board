@@ -70,7 +70,7 @@ dir() { cat "$WORK/dir" 2>/dev/null; }
 
 # ---- what "gone" means: no unit, no process, no port, no program tree
 assert_gone() {   # step, port (may be empty)
-    local step=$1 port=$2 bad=""
+    local port=$2 bad=""
     [ -e "$UNIT_FILE" ] && bad="$bad unit-file"
     systemctl is-active --quiet "$UNIT" 2>/dev/null && bad="$bad unit-active"
     systemctl list-unit-files "$UNIT" 2>/dev/null | grep -q "^$UNIT" && bad="$bad unit-known"

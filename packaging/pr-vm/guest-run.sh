@@ -123,7 +123,7 @@ summarise() {   # leg logfile rc secs
     err=$(printf '%s' "$line" | sed -n 's/.*errors=\([0-9]*\).*/\1/p')
     skip=$(printf '%s' "$line" | sed -n 's/.*skipped=\([0-9]*\).*/\1/p')
     res "leg $leg rc=$rc ran=${ran:-0} failures=${fail:-0} errors=${err:-0} skipped=${skip:-0} secs=$secs"
-    grep -E '^(FAIL|ERROR): ' "$log" | sort -u | head -n 25 | while read -r kind name rest; do
+    grep -E '^(FAIL|ERROR): ' "$log" | sort -u | head -n 25 | while read -r _ name rest; do
         res "failed $leg ${name} ${rest%%)*})"
     done
     [ "$rc" = 0 ] || traces "$leg" "$log"

@@ -404,7 +404,9 @@ the audit log (TKT-90):
     scope, allowed query parameters), check it against a **frozen baseline**, and validate every
     response against it in strict mode. The mechanics are in Appendix A.6.
 - `GET /api/v1/meta` returns `api_version`, `server_version` (the `VERSION` file), `build`, the enums
-  (`types`, `priorities`, `status_kinds`, `scopes`) and the `ui` block (unstable).
+  (`types`, `priorities`, `status_kinds`, `scopes`) and the `ui` block (unstable). Without a token it holds
+  nothing that names the machine: `ui.mcp.command` for a checkout (a path) is sent only with `read` (TKT-285).
+  The rule: a field that names the host (a path, user, hostname) is never sent to a caller without `read` scope.
 - `GET /api/v1/health` returns `{"ok": true, "version": ...}` without a token, and the backup details
   with `read`.
 
@@ -417,8 +419,9 @@ the audit log (TKT-90):
   - **One declarative route table.** Each entry holds method, **path template** (`/projects/{key}`,
     compiled to a regex and emitted as-is into OpenAPI), scope, **allowed query parameters** (and which
     may repeat), **`admin_fields`** (field-level scope, e.g. `path`), handler, and v1/legacy
-    serialisers. `_api` enforces all of it. Handlers do no ad-hoc checks, except health adding backup
-    details when `ctx.scope >= read`.
+    serialisers. `_api` enforces all of it. Handlers do no ad-hoc checks, except health (backup details)
+    and meta (`ui.mcp.command` for a checkout) adding fields when `ctx.scope >= read`. Any further handler that
+    does this needs an ADR amendment.
   - **Router.** A path that matches with the wrong method gets `405 method_not_allowed` with `Allow`.
     `do_PUT` is added, and `_body_length`'s 411 rule covers PUT. Checks that run before routing
     (`_refused`, `_body_length`) pick the v1 or legacy error envelope by the `/api/v1/` prefix.

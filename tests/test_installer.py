@@ -30,7 +30,7 @@ import time
 import unittest
 from pathlib import Path
 
-from harness import ROOT, assert_safe, clean_env, free_port
+from harness import ROOT, SHELLCHECK, assert_safe, clean_env, free_port
 
 INSTALL_SH = ROOT / "packaging" / "install.sh"
 UNINSTALL_SH = ROOT / "packaging" / "uninstall.sh"
@@ -432,9 +432,9 @@ class Lint(unittest.TestCase):
             r = subprocess.run([sh, "-n", str(f)], capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stderr)
 
-    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed (bash -n above still ran)")
+    @unittest.skipUnless(SHELLCHECK, "shellcheck is not installed (bash -n above still ran)")
     def test_shellcheck(self):
-        r = subprocess.run(["shellcheck", "-s", "bash", "-S", "warning", str(INSTALL_SH), str(UNINSTALL_SH)], capture_output=True, text=True)
+        r = subprocess.run([SHELLCHECK, "-s", "bash", "-S", "warning", str(INSTALL_SH), str(UNINSTALL_SH)], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
     def test_every_path_is_in_the_one_fixed_block_and_nothing_overrides_it(self):

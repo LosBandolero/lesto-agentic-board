@@ -78,7 +78,7 @@ guard_other_checkout() {
     exit 2
   fi
   if [ -d "$theirs" ]; then theirs="$(cd "$theirs" && pwd -P)"; fi
-  [ "$theirs" = "$ours" ] && return 0
+  if [ "$theirs" = "$ours" ] || same_dir "$theirs" "$ours"; then return 0; fi   # same folder, spelled differently (TKT-269)
   if [ ! -f "$theirs/bin/start" ]; then
     if [ "$ACTION" = --uninstall ]; then
       echo "note: $f runs $theirs, which no longer exists (no bin/start there); removing it"
@@ -132,12 +132,12 @@ config_env_hints() {
   [ -f "$f" ] || return 0
   # KEY=VALUE lines of config.env, any of the three prefixes, quotes stripped (as the server reads them).
   setting() { sed -nE "s/^[[:space:]]*(LESTO|BATON|TICKETING)_$1[[:space:]]*=[[:space:]]*['\"]?([^'\"]*)['\"]?[[:space:]]*$/\2/p" "$f" | head -1; }
-  if setting DATABASE_URL | grep -qiE '^postgres' || setting DB_TYPE | grep -qiE '^postgres'; then
+  if grep -qiE '^postgres' <<<"$(setting DATABASE_URL)" || grep -qiE '^postgres' <<<"$(setting DB_TYPE)"; then
     echo "note: config.env names a PostgreSQL database. The service binds its port first and keeps retrying while"
     echo "      the database is unreachable (health: database.reachable=false). See docs/operations/postgres.md"
   fi
   mode="$(file_mode "$f")"
-  if [ -n "$(setting DB_PASSWORD)" ] || setting DATABASE_URL | grep -qE '://[^/@:]*:[^/@]+@'; then
+  if [ -n "$(setting DB_PASSWORD)" ] || grep -qE '://[^/@:]*:[^/@]+@' <<<"$(setting DATABASE_URL)"; then
     case "$mode" in *00) ;; *) echo "warning: $f holds a database password and is readable by others (mode $mode): chmod 600 $f" ;; esac
   fi
   pwfile="$(setting DB_PASSWORD_FILE)"

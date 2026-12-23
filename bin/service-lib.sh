@@ -37,10 +37,28 @@ service_checkout() {
   printf '%s' "$d"
 }
 
+# True when both paths are the same existing directory (same device and inode), however they are spelled: on a
+# case-insensitive disk (macOS) "pwd -P" keeps the letter case that was typed, so text can differ (TKT-269).
+same_dir() {
+  [ -n "$1" ] && [ -n "$2" ] && [ -d "$1" ] && [ -d "$2" ] && [ "$1" -ef "$2" ]
+}
+
 # True only when the service in that plist or unit file runs this checkout. Unreadable or another checkout: false.
 service_is_ours() {
   local theirs
   [ -f "$1" ] || return 1
   theirs="$(service_checkout "$1")"
-  [ -n "$theirs" ] && [ -d "$theirs" ] && [ "$(cd "$theirs" && pwd -P)" = "$DIR" ]
+  same_dir "$theirs" "$DIR"
+}
+
+# True when the command line in $1 runs <this checkout>/server.py by an absolute path, however that path is
+# spelled. The path may hold spaces, so every "/..." tail of the text before "/server.py" is tried as a folder.
+cmd_runs_our_server() {
+  local rest="$1 "
+  case "$rest" in *"/server.py "*) ;; *) return 1 ;; esac
+  rest="${rest%%/server.py *}"
+  while :; do
+    case "$rest" in /*) same_dir "$rest" "$DIR" && return 0 ;; esac
+    case "$rest" in *" "*) rest="${rest#* }" ;; *) return 1 ;; esac
+  done
 }

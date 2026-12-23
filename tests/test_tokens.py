@@ -241,6 +241,11 @@ class TokensRequired(unittest.TestCase):
                 status, _, h = call(self.srv, "GET", path, token=self.admin)
                 self.assertIn("backups", h)
         self.assertEqual(call(self.srv, "GET", "/api/v1/meta")[0], 200)
+        # TKT-285: the checkout's path (it names the machine's user) only for a caller that may read the board
+        self.assertEqual(call(self.srv, "GET", "/api/v1/meta")[2]["ui"]["mcp"], {"install": "checkout"})
+        read = make_token(self.srv, "meta-read", "read", token=self.admin)["secret"]
+        self.assertEqual(call(self.srv, "GET", "/api/v1/meta", token=read)[2]["ui"]["mcp"],
+                         {"install": "checkout", "command": ["python3", str(ROOT / "mcp_server.py")]})
         self.assertEqual(call(self.srv, "GET", "/api/meta")[0], 200)
         self.assertEqual(call(self.srv, "GET", "/api/v1/openapi.json")[0], 200)
         self.assertEqual(call(self.srv, "GET", "/")[0], 200, "the page itself is static")

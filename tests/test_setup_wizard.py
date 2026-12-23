@@ -7,6 +7,7 @@ database, no /etc, no data/ and no port 7777 is involved. Ports are random free 
 """
 import ast
 import contextlib
+import errno
 import fcntl
 import hashlib
 import io
@@ -24,7 +25,8 @@ from pathlib import Path
 from unittest import mock
 
 import harness
-from harness import PYTHON, ROOT, Server, assert_safe, clean_env, free_port
+from harness import (PYTHON, ROOT, Server, assert_safe, bound_socket, clean_env, free_port,
+                     time_wait_port)
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -58,13 +60,14 @@ def free_range(n=4, port=free_port, is_free=wizard.port_free, rng=random):
 
 @contextlib.contextmanager
 def listening(port):
-    s = socket.socket()
-    s.bind(("127.0.0.1", port))
-    s.listen(1)
-    try:
+    """Hold `port` with a listener, bound as port_free() binds (harness.bound_socket, TKT-270)."""
+    with contextlib.closing(bound_socket(port)) as s:
         yield s
-    finally:
-        s.close()
+
+
+def all_listening(stack, base, n=4):
+    """Listeners on base..base+n-1, closed with `stack` (a contextlib.ExitStack)."""
+    return [stack.enter_context(listening(base + i)) for i in range(n)]
 
 
 def good_pg(**over):
@@ -575,19 +578,13 @@ class ExitCodes(WizardCase):
         self.assertNothingWritten(before)
 
     def test_2_no_free_port_in_the_range(self):
-        socks = [socket.socket() for _ in range(4)]
-        try:
-            for i, s in enumerate(socks):
-                s.bind(("127.0.0.1", self.base + i))
-                s.listen(1)
+        with contextlib.ExitStack() as stack:
+            all_listening(stack, self.base)
             before = self.tree()
             code, _, err = self.unattended()
             self.assertEqual(code, 2)
             self.assertIn("no free port", err)
             self.assertNothingWritten(before)
-        finally:
-            for s in socks:
-                s.close()
 
     def test_2_an_unknown_service_account_is_refused_before_anything_is_written(self):
         layout = wizard.Layout(**{**self.layout.__dict__, "service_user": "no-such-lesto-account-xyz"})
@@ -684,9 +681,7 @@ class FreeRange(unittest.TestCase):
                 self.assertFreeRange(base)
                 self.assertLess(base + 3, 32768)
                 for p in range(base, base + 4):
-                    with contextlib.closing(socket.socket()) as s:
-                        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                        s.bind(("127.0.0.1", p))
+                    bound_socket(p, listen=False).close()
 
     def test_a_port_with_room_above_it_is_used_as_it_is(self):
         self.assertEqual(free_range(port=lambda: 65532, is_free=lambda p: True), 65532)
@@ -718,6 +713,70 @@ class FreeRange(unittest.TestCase):
         self.assertEqual(len(calls), 200)
 
 
+def plain_bind_error(port):
+    """The errno of a bind without SO_REUSEADDR, or None when it works."""
+    with contextlib.closing(socket.socket()) as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError as e:
+            return e.errno
+    return None
+
+
+class PortsInTimeWait(WizardCase):
+    """TKT-270: the wizard (and the server) call a port with an old connection in TIME_WAIT free, so the tests
+    must be able to take such a port too. They bound without SO_REUSEADDR and failed at random with "Address
+    already in use". Here every port of the range is put in TIME_WAIT first, so it happens every time."""
+
+    def setUp(self):
+        super().setUp()
+        for p in range(self.base, self.base + 4):
+            time_wait_port(p)
+        errors = {plain_bind_error(p) for p in range(self.base, self.base + 4)}
+        if errors != {errno.EADDRINUSE}:  # not a failure of the code under test: there is nothing to prove here
+            self.skipTest(f"could not put the ports in TIME_WAIT (plain bind gave {sorted(map(str, errors))})")
+
+    def test_a_port_in_time_wait_is_free_for_the_wizard_and_the_tests_can_take_it(self):
+        for p in range(self.base, self.base + 4):
+            self.assertTrue(wizard.port_free(p))
+            with listening(p):
+                self.assertFalse(wizard.port_free(p))
+            self.assertTrue(wizard.port_free(p))
+        self.assertEqual(free_range(port=lambda: self.base), self.base)
+
+    def test_the_default_port_is_the_first_free_one_in_the_range(self):
+        with listening(self.base):
+            code, out, _ = self.run_wizard(stdin="\n\n\n")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.config_lines()[1], f"LESTO_PORT={self.base + 1}")
+
+    def test_2_a_running_instance_on_the_chosen_port(self):
+        with listening(self.base + 1):
+            code, _, err = self.unattended({"PORT": self.base + 1})
+        self.assertEqual(code, 2)
+        self.assertIn(f"port {self.base + 1} is in use", err)
+
+    def test_2_no_free_port_in_the_range(self):
+        with contextlib.ExitStack() as stack:
+            all_listening(stack, self.base)
+            code, _, err = self.unattended()
+        self.assertEqual(code, 2)
+        self.assertIn("no free port", err)
+
+    def test_first_free_port_skips_taken_ones_and_returns_none_when_full(self):
+        base = self.base
+        with listening(base), listening(base + 1):
+            self.assertEqual(wizard.first_free_port(base, base + 3), base + 2)
+            with listening(base + 2), listening(base + 3):
+                self.assertIsNone(wizard.first_free_port(base, base + 3))
+
+    def test_a_listener_still_refuses_the_tests_own_bind(self):
+        with listening(self.base):
+            with self.assertRaises(OSError) as caught:
+                bound_socket(self.base)
+        self.assertEqual(caught.exception.errno, errno.EADDRINUSE)
+
+
 class PortProbing(unittest.TestCase):
     def test_a_bound_port_is_not_free_and_a_released_one_is(self):
         port = free_port()
@@ -742,6 +801,14 @@ class PortProbing(unittest.TestCase):
             self.assertEqual(wizard.first_free_port(base, base + 3), base + 2)
             with listening(base + 2), listening(base + 3):
                 self.assertIsNone(wizard.first_free_port(base, base + 3))
+
+    def test_first_free_port_with_every_port_taken_one_after_the_other(self):
+        base = free_range()
+        with contextlib.ExitStack() as stack:
+            for i in range(4):
+                self.assertEqual(wizard.first_free_port(base, base + 3), base + i)
+                stack.enter_context(listening(base + i))
+            self.assertIsNone(wizard.first_free_port(base, base + 3))
 
     def test_the_default_range_is_7654_to_7777(self):
         self.assertEqual(wizard.PORT_RANGE, (7654, 7777))

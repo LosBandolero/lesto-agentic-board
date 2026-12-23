@@ -80,6 +80,17 @@ On another port than 7777, give it the server's address too:
 claude mcp add --scope user lesto -e LESTO_ACTOR=claude -e LESTO_URL=http://127.0.0.1:7788 -- python3 "$PWD/mcp_server.py"
 ```
 
+What comes after the `--` depends on how Lesto is installed:
+
+| You run Lesto from | After the `--` | Whole command |
+|---|---|---|
+| a clone of the repository (this quickstart) | `python3` and the full path of the clone's `mcp_server.py` | `claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- python3 "$PWD/mcp_server.py"` |
+| a package ([pipx, pip](#or-as-a-package)) or the release installer | `lesto mcp` | `claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- lesto mcp` |
+
+A clone has no `lesto` command, so `-- lesto mcp` does not work there: `claude mcp list` then shows
+`Failed to connect` for `lesto`. Remove it with `claude mcp remove --scope user lesto` and register the first line.
+The board shows the line for its own install under **Help › Connect an agent**.
+
 To check it, run `claude mcp list` in a folder where you have already used Claude Code: it shows
 `lesto: ... ✔ Connected`. In any other folder it shows ``Not checked (folder not trusted; run `claude` here)``. The
 registration is fine either way: start `claude` in that folder once and accept the trust prompt, or type `/mcp`
@@ -152,7 +163,7 @@ for everything. It needs Python 3.10 or newer and no clone. Install it with [pip
 pipx install lesto                # from PyPI; with the PostgreSQL driver: pipx install 'lesto[postgres]'
 pipx ensurepath                   # once, if `lesto` is then "command not found"; open a new terminal
 lesto serve                       # the server, foreground, 127.0.0.1:7777 (--host, --port, --data-dir)
-lesto mcp                         # the MCP server: claude mcp add --scope user lesto -- lesto mcp
+lesto mcp                         # the MCP server: claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- lesto mcp
 lesto project-add DEMO "Demo project"   # and every other CLI command
 ```
 
@@ -162,6 +173,10 @@ picks a version).
 To install your clone's code instead of the published release: `pipx install "$PWD"` in the clone. To build a
 wheel, use the Python that `bin/setup` made (Debian's and Ubuntu's own `python3` has no pip):
 `.venv/bin/python -m pip wheel --no-deps -w dist . && pipx install dist/lesto-*.whl`.
+
+`-- lesto mcp` is the package's way to start the MCP server. From a clone there is no `lesto` command, and the
+line ends in `-- python3 "$PWD/mcp_server.py"` instead, run in the clone (step 4 of the [quickstart](#quickstart-macos-or-linux-about-10-minutes)
+has both side by side).
 
 With `lesto serve --port 7788`, the other commands need `LESTO_URL=http://127.0.0.1:7788` too, as in the
 quickstart (`claude mcp add --scope user lesto -e LESTO_URL=http://127.0.0.1:7788 -- lesto mcp`).

@@ -13,6 +13,32 @@ page.
 
 ## [Unreleased]
 
+## [0.6.8] - 2026-12-23
+
+### Fixed
+- **The Claude Code setup command fits how Lesto is installed** (TKT-285, user feedback). The board's
+  **Help › Connect an agent** told everyone to run `claude mcp add ... -- lesto mcp`, which fails for a clone of the
+  repository: it has no `lesto` command. The server now reports how it is installed (`ui.mcp` in `GET /api/v1/meta`),
+  and the guide shows `-- python3` with the full path of the clone's `mcp_server.py` for a clone and `-- lesto mcp` for a package or the
+  release installer. A board that can't tell (an older server) shows both, each with a line saying when it applies.
+  README and `docs/mcp.md` show both commands side by side, for Claude Code and for the JSON clients (Claude
+  Desktop, Cursor, VS Code). **Upgrading:** if `claude mcp list` shows `Failed to connect` for `lesto` on a clone,
+  run `claude mcp remove --scope user lesto` and register the line the board shows.
+- **`bin/restart` works when the checkout path is typed in another letter case** (TKT-269, macOS). On a disk that
+  ignores case, `LESTO/bin/restart` for a checkout in `lesto` said "no server of this checkout is running" and
+  stopped nothing, although the server was this checkout's. `bin/restart`, `bin/restore` and `bin/install-service` now ask whether
+  two paths are the same folder instead of comparing their text, so a path in another letter case is this
+  checkout, and a server or service of another checkout is still left alone. **Upgrading:** nothing to do.
+- **`bin/start` in a Linux desktop terminal answers a busy port at once** (TKT-280). A terminal that a systemd user
+  unit started (GNOME Terminal, a tmux from a user service) passes systemd's `INVOCATION_ID` on to everything in it,
+  and the server read that as "I am a service": a second `bin/start` or `lesto serve` there waited 60 s before saying
+  the port was busy or the data dir was in use. The terminal now decides first. Only a systemd unit's own
+  process (`SYSTEMD_EXEC_PID`), or a start with no terminal, keeps the 60 s back-off. **Upgrading:** nothing to do.
+
+### Upgrading
+- **Checkout installs:** `git pull --ff-only`, then restart. If `claude mcp list` shows `Failed to connect` for `lesto`, see
+  the note under Fixed. Package installs: `pipx upgrade lesto`.
+
 ## [0.6.7] - 2026-12-22
 
 ### Changed
@@ -262,7 +288,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...HEAD
+[0.6.8]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/LosBandolero/lesto-agentic-board/releases/tag/v0.6.6
 [0.2.0]: #020---2026-11-13

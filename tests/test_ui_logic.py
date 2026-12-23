@@ -17,9 +17,11 @@ test of a leaf module never runs the page's own top level.
 The shells run a module as `jsc -m entry.mjs`, `node entry.mjs` and `qjs --module entry.mjs`. LESTO_TEST_JS_ENGINE
 (jsc, node or qjs) picks the one for the whole suite; EngineTests runs a smoke module in every shell it finds.
 """
+import html as html_lib
 import json
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -1138,7 +1140,7 @@ class HostileTextTests(UiLogicTestCase):
             del: deleteWarningHtml(project), face: avatarHtml(H, 34), who: whoHtml(H, state.PEOPLE, H),
             faceCard: faceCardHtml(H),
             guide: guideHtml({ steps: guideSteps({ projects: 1, tickets: [], copied: false }), place: 'board', project,
-              mcpLine: H, snippet: H, agentTicket: { key: H, created_by: who } }),
+              mcp: { known: false, remote: true, cmds: [{ kind: 'package', line: H }, { kind: 'checkout', line: H }] }, snippet: H, agentTicket: { key: H, created_by: who } }),
             menu: userMenuHtml({ user: { username: H, display_name: H, role: H } }),
             health: healthBanner({ database: { warnings: [H] }, backups: { warnings: [H] } }),
           }));""")
@@ -1662,6 +1664,83 @@ class OnboardingTests(UiLogicTestCase):
                 self.assertIn(anchor, anchors, "each client link points at a heading of docs/mcp.md")
         self.assertTrue(out["url"].endswith("/blob/main/docs/mcp.md"))
 
+    def test_mcp_command_fits_how_the_server_is_installed(self):
+        """TKT-285: a clone has no `lesto` command, so `-- lesto mcp` failed there. The server says how it is
+        installed (GET /meta, ui.mcp) and the guide shows that install's command; without it, both."""
+        out = self.js(r"""const pkg = { install: 'package', command: ['lesto', 'mcp'] };
+          const clone = { install: 'checkout', command: ['python3', '/srv/clones/lesto/mcp_server.py'] };
+          const L = 'http://127.0.0.1:7777';
+          print(JSON.stringify({ pkg: mcpSetup(L, pkg), clone: mcpSetup(L, clone), port: mcpSetup('http://localhost:7788', clone),
+            spaced: mcpSetup(L, { install: 'checkout', command: ['python3', "/srv/My Projects/it's/mcp_server.py"] }),
+            remote: [mcpSetup('https://board.example.ts.net', clone), mcpSetup('http://192.168.1.5:7777', pkg), mcpSetup('http://[::1]:7777', pkg), mcpSetup('', pkg)].map(s => s.remote),
+            unknown: [null, undefined, {}, { install: 'checkout' }, { install: 'package' }, { command: ['lesto', 'mcp'] },
+                      { install: 'zip', command: ['lesto', 'mcp'] }, { install: 'package', command: [] },
+                      { install: 'package', command: 'lesto mcp' }, { install: 'checkout', command: ['python3', ''] },
+                      { install: 'checkout', command: ['python3', 7] }].map(m => mcpSetup(L, m)) }));""")
+        add = "claude mcp add --scope user lesto -e LESTO_ACTOR=claude"
+        self.assertEqual(out["pkg"], {"known": True, "remote": False, "cmds": [{"kind": "package", "line": f"{add} -- lesto mcp"}]})
+        self.assertEqual(out["clone"], {"known": True, "remote": False, "cmds": [
+            {"kind": "checkout", "line": f"{add} -- python3 /srv/clones/lesto/mcp_server.py"}]})
+        self.assertEqual(out["port"]["cmds"][0]["line"],
+                         f"{add} -e LESTO_URL=http://localhost:7788 -- python3 /srv/clones/lesto/mcp_server.py")
+        self.assertFalse(out["port"]["remote"], "another port on this machine is still this machine")
+        line = out["spaced"]["cmds"][0]["line"]
+        self.assertEqual(shlex.split(line)[-2:], ["python3", "/srv/My Projects/it's/mcp_server.py"],
+                         "a path with a space or a quote reaches the shell as one argument")
+        self.assertEqual(out["remote"], [True, True, False, False])
+        both = {"known": False, "remote": False, "cmds": [
+            {"kind": "package", "line": f"{add} -- lesto mcp"},
+            {"kind": "checkout", "line": f"{add} -- python3 /path/to/lesto/mcp_server.py"}]}
+        for i, got in enumerate(out["unknown"]):
+            with self.subTest(unknown=i):
+                self.assertEqual(got, both)
+        docs = (ROOT / "docs" / "mcp.md").read_text()
+        for cmd in both["cmds"]:
+            self.assertIn(cmd["line"], docs, "both lines are the ones docs/mcp.md documents")
+
+    def test_guide_shows_one_command_or_both_with_a_reason(self):
+        """TKT-285: one command and a note when the install is known; both, each labelled, when it is not."""
+        out = self.js(r"""const pkg = { install: 'package', command: ['lesto', 'mcp'] };
+          const clone = { install: 'checkout', command: ['python3', '/srv/<lesto>/mcp_server.py'] };
+          const L = 'http://127.0.0.1:7777', R = 'https://board.example.ts.net';
+          print(JSON.stringify({ pkg: mcpHtml(mcpSetup(L, pkg)), clone: mcpHtml(mcpSetup(L, clone)), both: mcpHtml(mcpSetup(L)),
+            pkgRemote: mcpHtml(mcpSetup(R, pkg)), cloneRemote: mcpHtml(mcpSetup(R, clone)), bothRemote: mcpHtml(mcpSetup(R)) }));""")
+        text = lambda html: html_lib.unescape(re.sub(r"<[^>]+>", "", html))
+        for name in ("pkg", "clone", "pkgRemote", "cloneRemote"):
+            with self.subTest(name):
+                html = out[name]
+                self.assertEqual(html.count('class="gs-cmd"'), 1)
+                self.assertEqual(html.count('data-copy="mcp"'), 1)
+                self.assertIn('<code id="guideMcp">', html)
+                self.assertNotIn("gs-which", html)
+                self.assertEqual(html.count('class="gs-note"'), 1)
+        self.assertIn("-- lesto mcp", text(out["pkg"]))
+        self.assertIn("pipx ensurepath", out["pkg"])
+        self.assertIn("uvx lesto mcp", out["pkg"])
+        self.assertNotIn("mcp_server.py", out["pkg"])
+        self.assertIn("-- python3 '/srv/<lesto>/mcp_server.py'", text(out["clone"]), "quoted for the shell")
+        self.assertIn("/srv/&lt;lesto&gt;/mcp_server.py", out["clone"], "the server's path is escaped")
+        self.assertNotIn("-- lesto mcp", text(out["clone"]), "a clone is never told to run `lesto mcp`")
+        self.assertIn("clone of the repository", out["clone"])
+        self.assertNotIn("another machine", out["pkg"] + out["clone"])
+        self.assertIn("another machine", out["pkgRemote"])
+        self.assertIn("The path is on the machine that runs this board", out["cloneRemote"])
+        for name in ("both", "bothRemote"):
+            with self.subTest(name):
+                html = out[name]
+                self.assertEqual(html.count('class="gs-cmd"'), 2)
+                self.assertEqual(html.count('class="gs-which"'), 2)
+                self.assertIn("Which one depends on how Lesto is installed", html)
+                self.assertIn('<code id="guideMcp">', html)
+                self.assertIn('<code id="guideMcp1">', html)
+                self.assertIn('data-copy="mcp" aria-label="Copy the command for an installed package"', html)
+                self.assertIn('data-copy="mcp1" aria-label="Copy the command for a clone of the repository"', html)
+                self.assertLess(text(html).index("-- lesto mcp"), text(html).index("-- python3 /path/to/lesto/mcp_server.py"))
+        self.assertIn("LESTO_URL=https://board.example.ts.net", out["bothRemote"])
+        onboarding = module_path("onboarding").read_text()
+        self.assertIn("mcp: mcpSetup(location.origin, state.META?.ui?.mcp)", onboarding, "the guide asks the server")
+        self.assertIn("m.mcp.cmds[Number(n)].line", onboarding, "each Copy button copies its own command")
+
     def test_feedback_and_help_menu(self):
         out = self.js(r"""print(JSON.stringify({ repo: REPO_URL, plain: feedbackUrl(null), full: feedbackUrl({ version: '0.4.0', build: 'abc' }),
           menu: helpMenuHtml(feedbackUrl({ version: '0.4.0' })) }));""")
@@ -1676,8 +1755,7 @@ class OnboardingTests(UiLogicTestCase):
 
     def test_guide_html_per_place(self):
         out = self.js(self.FIXTURES + r"""
-          const line = mcpAddLine();
-          const g = (place, project, tickets, copied = false) => guideHtml({ place, project, mcpLine: line,
+          const g = (place, project, tickets, copied = false) => guideHtml({ place, project, mcp: mcpSetup('', { install: 'package', command: ['lesto', 'mcp'] }),
             snippet: project ? agentSnippet(project) : '', agentTicket: firstAgentTicket(tickets),
             steps: guideSteps({ projects: project ? 1 : 0, tickets, copied }) });
           print(JSON.stringify({ empty: g('empty', null, []), board: g('board', proj, []),
@@ -1717,7 +1795,7 @@ class OnboardingTests(UiLogicTestCase):
         wrapper is a <div>; every place has at most the one create form. And an open archived project (off the list)
         counts as a project, so the dialog about it doesn't offer to create one."""
         out = self.js(self.FIXTURES + r"""
-          const g = (place, project, listed) => guideHtml({ place, project, mcpLine: mcpAddLine(), snippet: '',
+          const g = (place, project, listed) => guideHtml({ place, project, mcp: mcpSetup(), snippet: '',
             steps: guideSteps({ projects: projectCount(project, listed), tickets: [], copied: false }) });
           print(JSON.stringify({ counts: [projectCount(null, 0), projectCount(null, 2), projectCount(proj, 0), projectCount(proj, 3)],
             dlgNone: g('dialog', null, 0), dlgArchived: g('dialog', { ...proj, archived: true }, 0), empty: g('empty', null, 0) }));""")
@@ -1737,8 +1815,8 @@ class OnboardingTests(UiLogicTestCase):
     def test_command_never_breaks_inside_an_option(self):
         """QA bug 4: at 390px the line broke inside `--`. Options are nowrap spans; the text is unchanged."""
         out = self.js(r"""const line = mcpAddLine('https://board.example.ts.net');
-          print(JSON.stringify({ line, html: cmdHtml(line), guide: guideHtml({ place: 'empty', project: null, mcpLine: line,
-            snippet: '', steps: guideSteps({ projects: 0, tickets: [], copied: false }) }) }));""")
+          print(JSON.stringify({ line, html: cmdHtml(line), guide: guideHtml({ place: 'empty', project: null,
+            mcp: mcpSetup('https://board.example.ts.net', { install: 'package', command: ['lesto', 'mcp'] }), snippet: '', steps: guideSteps({ projects: 0, tickets: [], copied: false }) }) }));""")
         html = out["html"]
         self.assertIn('<span class="nw">--</span> lesto mcp', html)
         self.assertIn('<span class="nw">--scope</span>', html)

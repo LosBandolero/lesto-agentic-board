@@ -19,7 +19,7 @@ and `cursor`, **except `/events`**, which takes `after` or `before` (event ids, 
 |---|---|---|---|---|
 | GET | `/api` | none | — | `{"versions": ["v1"]}` |
 | GET | `/api/v1/openapi.json` | none | — | OpenAPI 3.1 (TKT-77) |
-| GET | `/api/v1/meta` | none | `GET /meta` | `api_version`, `server_version`, `build`, enums; `ui` block is unstable |
+| GET | `/api/v1/meta` | none | `GET /meta` | `api_version`, `server_version`, `build`, enums; `ui` block is unstable (`ui.mcp`: how this install starts its MCP server, TKT-285) |
 | GET | `/api/v1/health` | none / read | `GET /health` | liveness and version; backup details need read |
 | **Projects** | | | | |
 | GET | `/api/v1/projects` | read | `GET /projects` | `?archived=true` includes archived ones; ordered by name, then key |

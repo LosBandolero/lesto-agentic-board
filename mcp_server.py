@@ -5,9 +5,10 @@ Talks to the running Lesto HTTP server (LESTO_URL, default http://127.0.0.1:7777
 Sends LESTO_TOKEN (else BATON_TOKEN) as `Authorization: Bearer` when set (TKT-84); else the token in the file
 LESTO_TOKEN_FILE names (TKT-264: a regular file, yours, mode 600), which keeps the secret out of the client's
 configuration: claude mcp add --scope user lesto -e LESTO_TOKEN_FILE=$HOME/.config/lesto/agents-token -- ...
-Register once for all projects (path = this checkout):
+Register once for all projects. Which line depends on how Lesto is installed (TKT-285). From a checkout, which
+has no `lesto` command (path = this checkout):
   claude mcp add --scope user lesto -- python3 /path/to/lesto/mcp_server.py
-or, with the package installed (pipx install lesto; TKT-62), without any path:
+With the package installed (pipx install lesto; TKT-62), and only then:
   claude mcp add --scope user lesto -- lesto mcp
 A registration made before the rename under the name `baton` runs this same file and keeps working;
 the registration name only sets the tool prefix (mcp__baton__*). BATON_* and TICKETING_* env vars

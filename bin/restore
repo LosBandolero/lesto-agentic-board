@@ -99,7 +99,7 @@ WAIT=0; [ -n "$STOPPED" ] && WAIT="${LESTO_RESTORE_WAIT:-60}"
 PHASE=restoring
 rc=0
 "$LESTO" restore --wait "$WAIT" "$SNAP" || rc=$?
-PHASE=done
+PHASE="done"
 case "$rc" in
   0|2) start_again; exit "$rc" ;;
 esac

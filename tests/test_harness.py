@@ -107,6 +107,9 @@ class Isolation(unittest.TestCase):
             self.assertNotIn("INVOCATION_ID", clean_env())
             self.assertNotIn("INVOCATION_ID", Server(dialect="sqlite", workdir=tmpdir(self)).env())
             self.assertEqual(clean_env(INVOCATION_ID="mine")["INVOCATION_ID"], "mine")  # a test may still set it
+        with mock.patch.dict(os.environ, {"SYSTEMD_EXEC_PID": "4242"}):  # TKT-280: the server reads this one too
+            self.assertNotIn("SYSTEMD_EXEC_PID", clean_env())
+            self.assertEqual(clean_env(SYSTEMD_EXEC_PID="7")["SYSTEMD_EXEC_PID"], "7")
 
     def test_poisoned_parent_env_is_ignored(self):
         """A shell pointing at a real database and data dir: the test server uses only its temp dir."""
@@ -319,6 +322,27 @@ class CiOptions(unittest.TestCase):
         self.assertIn("skipped", problems[0])
         self.assertIn("no hatchling", problems[1])
         self.assertIn("no test matching 'nothing_like_this' ran", problems[2])
+
+    def test_find_tool_looks_on_path_then_in_the_fixed_folders(self):
+        """TKT-278: a Foreman step's PATH has no Homebrew, and the shellcheck lints must still run there."""
+        with tempfile.TemporaryDirectory() as tmp:
+            on_path, fixed, empty = (os.path.join(tmp, d) for d in ("on-path", "fixed", "empty"))
+            for d in (on_path, fixed, empty):
+                os.mkdir(d)
+            for d, mode in ((on_path, 0o755), (fixed, 0o755)):
+                with open(os.path.join(d, "lint"), "w") as f:
+                    f.write("#!/bin/sh\n")
+                os.chmod(os.path.join(d, "lint"), mode)
+            with open(os.path.join(fixed, "not-executable"), "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(os.path.join(fixed, "not-executable"), 0o644)
+            os.mkdir(os.path.join(fixed, "a-folder"))
+            self.assertEqual(harness.find_tool("lint", path=on_path, dirs=(fixed,)), os.path.join(on_path, "lint"))
+            self.assertEqual(harness.find_tool("lint", path=empty, dirs=(empty, fixed)), os.path.join(fixed, "lint"))
+            for missing in ("not-executable", "a-folder", "no-such-tool"):
+                self.assertIsNone(harness.find_tool(missing, path=empty, dirs=(fixed,)), missing)
+        self.assertEqual(harness.SHELLCHECK, harness.find_tool("shellcheck"))
+        self.assertEqual(harness.TOOL_DIRS, ("/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin"))
 
     def test_junit_xml(self):
         result = self.run_sample(self.Sample, self.ClassSkip)

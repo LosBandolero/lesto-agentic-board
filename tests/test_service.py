@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness import ROOT, assert_safe, clean_env
+from harness import ROOT, assert_safe, clean_env, other_case
 
 FAKES = ("systemctl", "loginctl", "launchctl", "sudo", "pmset", "lsof")
 
@@ -390,6 +390,16 @@ class OtherCheckoutGuard(InstallServiceCase):
         self.assertEqual((r.returncode, r.stdout.strip()), (1, "run with sudo"), r.stderr)
         self.assertEqual(self.recorded(), [])
         self.assertFalse((self.repo / "data").exists())
+
+    @unittest.skipUnless(other_case(ROOT), "needs a disk that ignores letter case (macOS)")
+    def test_macos_same_checkout_in_another_letter_case_is_not_another_checkout(self):
+        """TKT-269: the installed plist names this folder in another letter case; it is replaced, not refused."""
+        (self.repo / "bin" / "start").write_text("#!/bin/sh\n")   # a live checkout, as in the refusals above
+        self.write_plist(self.agent, other_case(self.repo))
+        r = self.run_script(platform_name="Darwin")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("no longer exists", r.stdout)
+        self.assertEqual(self.agent.read_text(), self.run_script("--print", platform_name="Darwin").stdout)
 
     def test_macos_same_checkout_reinstalls_in_place(self):
         expected = self.run_script("--print", platform_name="Darwin").stdout

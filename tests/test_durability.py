@@ -166,16 +166,77 @@ class BindFirstTests(ServerTestCase):
         self.assertEqual(self.srv.snapshots(), before)  # still bind-first: the DB was never touched
         self.assertTrue(self.srv.get("/api/health")["ok"])
 
-    def test_busy_port_under_systemd_keeps_the_back_off(self):
-        """TKT-5 stays for systemd, even if a unit gives the server a TTY: INVOCATION_ID means a service."""
-        dup = Server(workdir=self.srv.dir, port=self.srv.port)
-        dup.log_path = self.srv.dir / "dup.log"
-        proc = self.spawn_on_tty(dup, INVOCATION_ID="0123456789abcdef")
+    def assert_backs_off(self, dup, proc, marker="cannot listen"):
         deadline = time.time() + 10
-        while "cannot listen" not in dup.log() and time.time() < deadline:
+        while marker not in dup.log() and time.time() < deadline:
             time.sleep(0.1)
         self.assertIn("Exiting in 60s", dup.log())
+        self.assertNotIn("Exiting now", dup.log())
         self.assertIsNone(proc.poll(), "a service must back off instead of exiting at once")
+
+    def dup_on_busy_port(self):
+        dup = Server(workdir=self.srv.dir, port=self.srv.port)
+        dup.log_path = self.srv.dir / "dup.log"
+        return dup
+
+    def test_busy_port_in_a_terminal_under_a_systemd_unit_exits_at_once(self):
+        """TKT-280: a desktop terminal is started by a systemd user unit, so the shell in it inherits
+        INVOCATION_ID (and SYSTEMD_EXEC_PID, the terminal emulator's pid). That is a person, not a service."""
+        before = self.srv.snapshots()
+        next_second()
+        for name, extra in (("old systemd, no SYSTEMD_EXEC_PID", {}),
+                            ("systemd 248+, the emulator's pid", {"SYSTEMD_EXEC_PID": "1"}),
+                            ("an empty SYSTEMD_EXEC_PID", {"SYSTEMD_EXEC_PID": ""})):
+            with self.subTest(name):
+                dup = self.dup_on_busy_port()
+                dup.log_path.unlink(missing_ok=True)
+                proc = self.spawn_on_tty(dup, INVOCATION_ID="0123456789abcdef", **extra)
+                self.assert_exits_at_once_with_hint(dup, proc)
+        self.assertEqual(self.srv.snapshots(), before)  # still bind-first: the DB was never touched
+        self.assertTrue(self.srv.get("/api/health")["ok"])
+
+    def test_busy_port_under_systemd_keeps_the_back_off(self):
+        """TKT-5 stays for systemd: stdin is not a TTY (the units we install), whatever the variables say."""
+        for name, extra in (("INVOCATION_ID", {"INVOCATION_ID": "0123456789abcdef"}),
+                            ("nohup, cron: neither", {})):
+            with self.subTest(name):
+                dup = self.dup_on_busy_port()
+                dup.log_path.unlink(missing_ok=True)
+                env = dup.env()
+                env.update(extra)
+                with open(dup.log_path, "a") as log:
+                    proc = subprocess.Popen([sys.executable, "-u", str(ROOT / "server.py")], cwd=dup.dir, env=env,
+                                            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+                self.addCleanup(lambda proc=proc: (proc.poll() is None and proc.kill(), proc.wait()))
+                self.assert_backs_off(dup, proc)
+                proc.kill()
+                proc.wait()
+
+    def test_busy_port_in_a_systemd_unit_with_a_tty_keeps_the_back_off(self):
+        """TKT-5 stays even if a unit gives the server a TTY (StandardInput=tty): systemd names the process it
+        started in SYSTEMD_EXEC_PID, and that is the server (bin/start execs it) or its parent (a wrapper that
+        doesn't)."""
+        server = f'"{sys.executable}" -u "{ROOT / "server.py"}"'
+        for name, script in (("the unit's own process", f"SYSTEMD_EXEC_PID=$$ exec {server}"),
+                             ("its child", f"export SYSTEMD_EXEC_PID=$$; {server}; exit $?")):
+            with self.subTest(name):
+                dup = self.dup_on_busy_port()
+                dup.log_path.unlink(missing_ok=True)
+                proc = self.spawn_on_tty(dup, argv=["/bin/sh", "-c", script], INVOCATION_ID="0123456789abcdef")
+                self.assert_backs_off(dup, proc)
+                subprocess.run(["pkill", "-P", str(proc.pid)], check=False)  # the wrapper's server, if any
+                proc.kill()
+                proc.wait()
+
+    def test_instance_lock_in_a_terminal_under_a_systemd_unit_exits_at_once(self):
+        """TKT-280: the instance-lock refusal answers a person at once too, INVOCATION_ID or not."""
+        dup = Server(workdir=self.srv.dir, port=free_port())
+        dup.log_path = self.srv.dir / "dup.log"
+        proc = self.spawn_on_tty(dup, INVOCATION_ID="0123456789abcdef", SYSTEMD_EXEC_PID="1")
+        self.assertEqual(proc.wait(timeout=20), 1, dup.log())
+        self.assertIn("lesto.lock is locked", dup.log())
+        self.assertIn("Exiting now", dup.log())
+        self.assertNotIn("Exiting in", dup.log())
 
     def test_instance_lock_on_a_terminal_exits_at_once(self):
         """TKT-177: the same data dir on another port hits the instance lock; in a terminal that answers now too."""

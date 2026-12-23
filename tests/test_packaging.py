@@ -99,6 +99,12 @@ def running(cmd, env, workdir):
         proc.wait(timeout=15)
 
 
+def ui_mcp(url):
+    """GET /api/v1/meta's ui.mcp: how this install's MCP server is started (TKT-285)."""
+    with urllib.request.urlopen(url + "/api/v1/meta", timeout=5) as r:
+        return json.load(r)["ui"]["mcp"]
+
+
 def mcp_initialize(cmd, env):
     msg = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}}
     out = subprocess.run(cmd, input=json.dumps(msg) + "\n", env=env, capture_output=True, text=True, timeout=30)
@@ -217,6 +223,20 @@ class DataDir(unittest.TestCase):
             with self.subTest(name), self.env(**{name: str(self.tmp / "d")}):
                 self.assertEqual(self.mod.default_data_dir(), (self.tmp / "d").resolve())
 
+    def test_mcp_setup_per_install_kind(self):
+        """TKT-285: what the setup guide shows. A package has the `lesto` command; a checkout has only its files,
+        and its path is left out for a caller who may not read the board."""
+        root = self.tmp / "my clone"
+        checkout = {"install": "checkout", "command": ["python3", str(root / "mcp_server.py")]}
+        self.assertEqual(self.mod.mcp_setup(True, root=root, in_checkout=True), checkout)
+        self.assertEqual(self.mod.mcp_setup(False, root=root, in_checkout=True), {"install": "checkout"})
+        for with_path in (True, False):
+            self.assertEqual(self.mod.mcp_setup(with_path, root=root, in_checkout=False),
+                             {"install": "package", "command": ["lesto", "mcp"]})
+        self.assertEqual(self.mod.mcp_setup(True)["command"], ["python3", str(ROOT / "mcp_server.py")])
+        with mock.patch.object(self.mod, "IN_CHECKOUT", False):
+            self.assertEqual(self.mod.mcp_setup(True)["install"], "package")
+
     def test_an_install_uses_the_platform_data_dir(self):
         with self.env(HOME=str(self.tmp)), mock.patch.object(self.mod, "IN_CHECKOUT", False):
             got, expected = self.mod.default_data_dir(), self.mod.platform_data_dir()
@@ -262,6 +282,11 @@ class CheckoutCommand(unittest.TestCase):
         with running(cmd, env, tmp) as (url, health):
             self.assertEqual(health["version"], VERSION)
             info = mcp_initialize([PYTHON, "-m", "lesto", "mcp"], clean_env(LESTO_URL=url, PYTHONPATH=ROOT))
+            self.assertEqual(info["serverInfo"], {"name": "lesto", "version": VERSION})
+            # TKT-285: a checkout has no `lesto` command, so the board's setup guide gets the file to run
+            mcp = ui_mcp(url)
+            self.assertEqual(mcp, {"install": "checkout", "command": ["python3", str(ROOT / "mcp_server.py")]})
+            info = mcp_initialize([PYTHON, *mcp["command"][1:]], clean_env(LESTO_URL=url))
             self.assertEqual(info["serverInfo"], {"name": "lesto", "version": VERSION})
         self.assertTrue((tmp / "d" / "lesto.db").is_file())
 
@@ -400,6 +425,7 @@ class WheelInstall(unittest.TestCase):
                                             capture_output=True, text=True, timeout=30)
             self.assertEqual(cli("project-add", "PK", "Packaged").returncode, 0)
             self.assertIn("PK", cli("projects").stdout)
+            self.assertEqual(ui_mcp(url), {"install": "package", "command": ["lesto", "mcp"]})  # TKT-285
             info = mcp_initialize([str(self.lesto), "mcp"], clean_env(LESTO_URL=url))
             self.assertEqual(info["serverInfo"], {"name": "lesto", "version": VERSION})
         self.assertTrue((work / "d" / "lesto.db").is_file())

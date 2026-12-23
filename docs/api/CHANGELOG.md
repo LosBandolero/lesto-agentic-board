@@ -29,6 +29,11 @@ API version **1.0**, preview. The compatibility promise starts with the public l
 then `/api/v1` may still change, and every change is listed here. Design: ADR-0009.
 
 ### Added
+- **`ui.mcp` in `GET /api/v1/meta`** (TKT-285): `install` (`checkout` or `package`) and `command` (what starts the
+  MCP server: `["lesto", "mcp"]`, or `["python3", "<checkout>/mcp_server.py"]`). The board's setup guide uses it to
+  show a command that works for this install. A checkout's `command` holds a path on the server's machine, so it is
+  sent only with the `read` scope. Like the rest of `ui`, it is unstable and outside the compatibility promise; the OpenAPI document does not list
+  it (`MetaUi` allows additional properties), so the contract baseline is unchanged.
 - **User accounts and login sessions** (TKT-243, [ADR-0017](../adr/0017-user-accounts-sessions-and-roles.md)):
   `POST /api/v1/session` (sign in; sets an `HttpOnly; SameSite=Lax` session cookie), `DELETE /api/v1/session`
   (sign out), `GET /api/v1/me` (who the request acts as), `POST /api/v1/me/password`, and for admins

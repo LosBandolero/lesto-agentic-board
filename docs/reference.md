@@ -118,7 +118,7 @@ pipx install lesto                         # from PyPI; with the PostgreSQL driv
 uvx lesto serve                            # or run it without installing; uvx lesto@X.Y.Z serve picks a version
 # pipx install /path/to/lesto            # instead of the line above: a checkout's code, or a built wheel: pipx install dist/lesto-X.Y.Z-py3-none-any.whl
 lesto serve                                # foreground on 127.0.0.1:7777; --host, --port, --data-dir
-lesto mcp                                  # stdio MCP server: claude mcp add --scope user lesto -- lesto mcp
+lesto mcp                                  # stdio MCP server: claude mcp add --scope user lesto -- lesto mcp (a clone: -- python3 /path/to/lesto/mcp_server.py)
 lesto board DEMO                           # every CLI command, as bin/lesto
 .venv/bin/python -m pip wheel --no-deps -w dist .   # just the wheel, from a checkout after bin/setup (fetches hatchling)
 ```
@@ -386,6 +386,7 @@ mkdir -p -m 700 ~/.config/lesto
 (umask 077; lesto token create agents --scope write --local > ~/.config/lesto/agents-token)
 export LESTO_TOKEN_FILE=~/.config/lesto/agents-token          # the CLI
 claude mcp add --scope user lesto -e LESTO_TOKEN_FILE="$HOME/.config/lesto/agents-token" -- lesto mcp
+# from a clone of the repository, end that line with:  -- python3 /path/to/lesto/mcp_server.py
 # on a port other than 7777, add:  -e LESTO_URL=http://127.0.0.1:7788
 ```
 

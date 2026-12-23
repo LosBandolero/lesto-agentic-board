@@ -2671,6 +2671,17 @@ def face_photos():
                   if not f.stem.endswith("-bust") and f.stem == f.stem.lower() and (d / f"{f.stem}-bust.jpg").is_file())
 
 
+def mcp_setup(with_path, root=None, in_checkout=None):
+    """How an MCP client on this machine starts this install's MCP server (TKT-285), for the board's setup guide:
+    a checkout has no `lesto` command, so it is `python3 <checkout>/mcp_server.py`; a package (pipx, pip, the
+    release zip's /usr/local/bin/lesto) has `lesto mcp`. The checkout's path names the machine's user, so
+    `with_path` is true only for a request that may read the board (GET /meta itself needs no token)."""
+    root = ROOT if root is None else Path(root)
+    if IN_CHECKOUT if in_checkout is None else in_checkout:
+        return {"install": "checkout", **({"command": ["python3", str(root / "mcp_server.py")]} if with_path else {})}
+    return {"install": "package", "command": ["lesto", "mcp"]}
+
+
 def meta(ctx, tx, q, body):
     labels = {}  # every workflow's labels, for the activity feed, which spans projects
     for statuses in tx.workflows.all_statuses():
@@ -3265,14 +3276,24 @@ def db_in_mirror_problem():
 
 
 def started_from_terminal():
-    """True when a person ran the server (bin/start) in a terminal: stdin is a TTY and systemd didn't start it
-    (INVOCATION_ID). launchd and systemd give it /dev/null, so they keep the 60 s back-off of TKT-5."""
-    if os.environ.get("INVOCATION_ID"):
-        return False
+    """True when a person ran the server (bin/start) in a terminal, so a busy port or a held instance lock is
+    answered at once (TKT-177); False for a service, which keeps the 60 s back-off of TKT-5.
+
+    The TTY decides first: launchd, a systemd unit, cron and nohup-with-redirect give stdin /dev/null or a pipe.
+    systemd's INVOCATION_ID alone proves nothing, because every process below a unit inherits it, and a desktop
+    terminal (GNOME Terminal, a tmux started by a user unit) is one (TKT-280). With a TTY and INVOCATION_ID, only
+    the unit's own process is a service (a unit with StandardInput=tty): systemd 248+ names it in SYSTEMD_EXEC_PID,
+    which is this process (bin/start and `lesto serve` exec the server) or its parent. In a terminal that variable
+    names the terminal emulator, some ancestor further up. An older systemd doesn't set it; then a TTY means a
+    person."""
     try:
-        return sys.stdin is not None and sys.stdin.isatty()
+        if sys.stdin is None or not sys.stdin.isatty():
+            return False
     except (OSError, ValueError):
         return False
+    if not os.environ.get("INVOCATION_ID"):
+        return True
+    return os.environ.get("SYSTEMD_EXEC_PID", "").strip() not in (str(os.getpid()), str(os.getppid()))
 
 
 def client_url(host, port):

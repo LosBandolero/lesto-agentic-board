@@ -11,7 +11,6 @@
 import os
 import secrets
 import shutil
-import socket
 import stat
 import subprocess
 import sys
@@ -21,7 +20,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import quote
 
-from harness import PYTHON, ROOT, Server, assert_safe, clean_env, load_server_module
+from harness import PYTHON, ROOT, Server, assert_safe, bound_socket, clean_env, load_server_module
 
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -432,9 +431,7 @@ class BeforeTheBind(unittest.TestCase):
         self.addCleanup(srv.cleanup)
         if config_env:
             (srv.dir / "config.env").write_text(config_env)
-        with socket.socket() as held:
-            held.bind(("127.0.0.1", srv.port))
-            held.listen()
+        with bound_socket(srv.port):
             proc = srv.spawn()
             proc.wait(timeout=30)
         self.assertEqual(proc.returncode, 2, srv.log())

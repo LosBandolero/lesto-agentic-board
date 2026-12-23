@@ -10,7 +10,8 @@
 # Jobs, the Linux counterpart of the maintainer's own macOS checks:
 #   dco         ci/dco: the sign-off of every commit since ci/dco-baseline (needs the full history)
 #   typecheck   bin/typecheck with the runner's own Node and npm
-#   test        bin/test on SQLite, Python 3.10 and 3.13; the UI logic tests must run in node, not skip
+#   test        bin/test on SQLite, Python 3.10 and 3.13; the UI logic tests must run in node, and the shellcheck
+#               lints with the runner image's shellcheck, not skip
 #   postgres    the same suite on a PostgreSQL service container, Python 3.10 and 3.13; no Postgres test may skip
 #   wheel       the steps of ci/wheel: build with hatchling, install the wheel in a fresh venv, start `lesto serve`
 #
@@ -75,9 +76,10 @@ jobs:
           cache: pip
           cache-dependency-path: requirements/*.lock
       - run: bin/setup --python "$(command -v python)"
-      - run: .venv/bin/python -c 'import sys; print(sys.version)' && node --version
-      # --require: the run fails if no JavaScript shell ran the UI logic tests
-      - run: bin/test --require test_ui_logic
+      # shellcheck is part of the ubuntu-24.04 runner image; without it the job stops here, and nothing is installed
+      - run: .venv/bin/python -c 'import sys; print(sys.version)' && node --version && shellcheck --version
+      # --require: the run fails if no JavaScript shell ran the UI logic tests, or if a shellcheck lint skipped
+      - run: bin/test --require test_ui_logic --require test_shellcheck
 
   # The password below is a throwaway for a database that lives as long as the job; it is not a secret.
   # --auth-host=scram-sha-256: the image's initdb would otherwise trust 127.0.0.1, and a test that logs in with

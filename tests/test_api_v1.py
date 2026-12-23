@@ -231,7 +231,7 @@ class Discovery(V1Case):
         meta = self.ok("GET", "/meta")
         self.assertEqual(meta["api_version"], "1.0")
         self.assertEqual(meta["scopes"], ["read", "write", "admin"])
-        self.assertEqual(set(meta["ui"]), {"photos", "stuck_days", "statuses", "status_labels"})
+        self.assertEqual(set(meta["ui"]), {"photos", "stuck_days", "statuses", "status_labels", "mcp"})
         self.assertNotIn("version", meta)
         health = self.ok("GET", "/health")
         self.assertTrue(health["ok"])

@@ -157,7 +157,8 @@ any kind is not tolerated. Report problems privately to the maintainer through t
 
 To run the same checks locally:
 
-- `bin/test --require test_ui_logic` (fails if no JavaScript shell ran the UI logic tests)
+- `bin/test --require test_ui_logic --require test_shellcheck` (fails if no JavaScript shell ran the UI logic
+  tests, or if `shellcheck` is not installed and the shell lints skipped)
 - PostgreSQL: `LESTO_TEST_DATABASE_URL=postgresql://…@127.0.0.1:5432/lesto_test LESTO_TEST_REQUIRE_POSTGRES=1
   bin/test` against a throwaway local database (the run fails if any Postgres test was skipped)
 - the wheel: `ci/wheel`, in a clone or worktree (it rebuilds `.venv`)

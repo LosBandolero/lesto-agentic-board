@@ -1,6 +1,6 @@
 // @ts-check
 // First run (TKT-72): a three-step guide from an empty board to agents moving tickets. (1) Create a project, inline;
-// (2) connect an agent: the `claude mcp add` line and other clients' docs; (3) the CLAUDE.md block from snippet.js
+// (2) connect an agent: the `claude mcp add` line for how this server is installed (TKT-285) and other clients' docs; (3) the CLAUDE.md block from snippet.js
 // (TKT-73). It fills the empty board while there is no project, then sits above the board of the only project until
 // an agent has created a ticket or someone hides it. The Help menu (sidebar) opens it again as a dialog, next to a
 // Feedback link. The step state and the HTML are pure functions (tested in tests/test_ui_logic.py); the rest wires them.
@@ -25,18 +25,71 @@ const CLIENT_DOCS = /** @type {const} */ ([['Claude Desktop', 'claude-desktop'],
 // Where `lesto mcp` looks by default (plain http). Host:port only: the page names no absolute URL it might fetch.
 const DEFAULT_HOSTS = ['127.0.0.1:7777', 'localhost:7777'];
 
+// What starts the MCP server (TKT-285): a package (pipx, pip, the release installer) has the `lesto` command; a
+// clone of the repository has not, only its mcp_server.py. The server says which it is in GET /meta (ui.mcp).
+const PACKAGE_CMD = ['lesto', 'mcp'];
+const CHECKOUT_CMD = ['python3', '/path/to/lesto/mcp_server.py'];  // the placeholder docs/mcp.md uses
+
+/** @typedef {'package' | 'checkout'} InstallKind */
+/** @typedef {{ install?: string, command?: string[] }} McpInfo  GET /meta's ui.mcp; an older server has none */
+/** What step 2 shows: one command when the server said how it is installed, else both kinds to choose from.
+ * `remote`: the board is not on this machine's loopback, so the agent may run on another machine than the server.
+ * @typedef {{ known: boolean, remote: boolean, cmds: { kind: InstallKind, line: string }[] }} McpSetup */
+
+/** One argument for a POSIX shell: quoted only when it has to be (a clone in "My Projects"). @param {string} a */
+const shArg = a => /^[\w@%+=:,./-]+$/.test(a) ? a : `'${a.replace(/'/g, `'\\''`)}'`;
+
 /** The Claude Code line that registers the MCP server (as docs/mcp.md has it). A board served anywhere but the
- * default address adds LESTO_URL, so the agent finds this board. @param {string} [origin] location.origin */
-function mcpAddLine(origin = '') {
+ * default address adds LESTO_URL, so the agent finds this board. @param {string} [origin] location.origin
+ * @param {readonly string[]} [command] what starts the MCP server */
+function mcpAddLine(origin = '', command = PACKAGE_CMD) {
   const local = origin.startsWith('http:') && DEFAULT_HOSTS.includes(origin.slice('http://'.length));
   const url = origin && !local ?` -e LESTO_URL=${origin}` : '';
-  return `claude mcp add --scope user lesto -e LESTO_ACTOR=claude${url} -- lesto mcp`;
+  return `claude mcp add --scope user lesto -e LESTO_ACTOR=claude${url} -- ${command.map(shArg).join(' ')}`;
+}
+
+/** Step 2's commands for this board. The server's own command is used when it sent one (a checkout sends its
+ * path only to a signed-in reader); anything else (an older server, no path) shows both kinds.
+ * @param {string} [origin] location.origin @param {McpInfo | null} [mcp] META.ui.mcp @returns {McpSetup} */
+function mcpSetup(origin = '', mcp = null) {
+  const remote = !!origin && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(origin);
+  const cmd = Array.isArray(mcp?.command) && mcp.command.length && mcp.command.every(a => typeof a === 'string' && a) ? mcp.command : null;
+  const kind = mcp?.install === 'package' || mcp?.install === 'checkout' ? mcp.install : null;
+  if (cmd && kind) return { known: true, remote, cmds: [{ kind, line: mcpAddLine(origin, cmd) }] };
+  return { known: false, remote, cmds: [{ kind: 'package', line: mcpAddLine(origin, PACKAGE_CMD) },
+                                        { kind: 'checkout', line: mcpAddLine(origin, CHECKOUT_CMD) }] };
 }
 
 /** The command as HTML: an option (`-e`, `--scope`, `--`) never breaks across lines; long values still may.
  * @param {string} line */
 function cmdHtml(line) {
   return line.split(' ').map(t => t.startsWith('-') ? `<span class="nw">${esc(t)}</span>` : esc(t)).join(' ');
+}
+
+// Step 2's fixed texts, per install kind. `which` labels a command when both are shown; `note` follows a single one.
+const MCP_TEXT = /** @type {const} */ ({
+  package: { which: 'If Lesto is installed as a package (pipx, pip or the release installer), which brings the <code>lesto</code> command:',
+             copy: 'Copy the command for an installed package',
+             note: 'If the terminal can\'t find <code>lesto</code>: run <code>pipx ensurepath</code> and open a new terminal. Started with uvx? End the line with <code>uvx lesto mcp</code>.' },
+  checkout: { which: 'If Lesto runs from a clone of the repository, which has no <code>lesto</code> command. Put the clone\'s path in place of <code>/path/to/lesto</code>:',
+              copy: 'Copy the command for a clone of the repository',
+              note: 'This board runs from a clone of the repository, so the command names the clone\'s <code>mcp_server.py</code>. There is no <code>lesto</code> command to call.' },
+});
+const MCP_REMOTE = { package: 'An agent on another machine than this board\'s needs Lesto installed there too: <code>pipx install lesto</code>.',
+                     checkout: 'The path is on the machine that runs this board. An agent on another machine needs Lesto there too: <code>pipx install lesto</code>, then end the line with <code>lesto mcp</code>.' };
+
+/** Step 2's command block: the one command for this install with a note, or both kinds, each with its label.
+ * The first command keeps the id guideMcp and data-copy="mcp"; a second is guideMcp1 / "mcp1". @param {McpSetup} mcp */
+function mcpHtml(mcp) {
+  const box = (/** @type {McpSetup['cmds'][number]} */ c, /** @type {number} */ i, /** @type {string} */ label) =>
+    `<div class="gs-cmd"><code id="guideMcp${i || ''}">${cmdHtml(c.line)}</code><button type="button" class="mini" data-copy="mcp${i || ''}" aria-label="${label}">Copy</button></div>`;
+  if (mcp.known) {
+    const c = mcp.cmds[0];
+    return `<p>Run this once in a terminal, so Claude Code can reach this board:</p>${box(c, 0, 'Copy the command')}
+    <p class="gs-note">${MCP_TEXT[c.kind].note}${mcp.remote ? ' ' + MCP_REMOTE[c.kind] : ''}</p>`;
+  }
+  return `<p>Run one of these once in a terminal, so Claude Code can reach this board. Which one depends on how Lesto is installed:</p>
+    ${mcp.cmds.map((c, i) => `<p class="gs-which">${MCP_TEXT[c.kind].which}</p>${box(c, i, MCP_TEXT[c.kind].copy)}`).join('')}`;
 }
 
 /** How many projects the steps count: the ones listed, and at least 1 while the guide is about one (an archived
@@ -92,9 +145,9 @@ function helpMenuHtml(feedback) {
 
 /** The guide. `project` is the one the steps are about (its CLAUDE.md block); `agentTicket` the first one an agent
  * made, if any. Pure: no DOM, no requests.
- * @param {{ steps: GuideStep[], place: GuidePlace, project: Project | null, mcpLine: string, snippet: string,
+ * @param {{ steps: GuideStep[], place: GuidePlace, project: Project | null, mcp: McpSetup, snippet: string,
  *           agentTicket?: Ticket | null }} g */
-function guideHtml({ steps, place, project, mcpLine, snippet, agentTicket = null }) {
+function guideHtml({ steps, place, project, mcp, snippet, agentTicket = null }) {
   const done = steps.filter(s => s.done).length;
   const [s1, s2, s3] = steps;
   const tick = (/** @type {GuideStep} */ s, /** @type {number} */ n) =>
@@ -117,8 +170,7 @@ function guideHtml({ steps, place, project, mcpLine, snippet, agentTicket = null
       </form>`;
   const links = CLIENT_DOCS.map(([name, anchor]) => `<a href="${esc(MCP_DOCS_URL + '#' + anchor)}" target="_blank" rel="noopener">${name}</a>`).join(' · ');
   const agentBody = `${agentTicket ? `<p class="gs-ok"><b>${esc(actorName(agentTicket.created_by))}</b> created ${esc(agentTicket.key)}. Your agent is connected.</p>` : ''}
-    <p>Run this once in a terminal, so Claude Code can reach this board:</p>
-    <div class="gs-cmd"><code id="guideMcp">${cmdHtml(mcpLine)}</code><button type="button" class="mini" data-copy="mcp" aria-label="Copy the command">Copy</button></div>
+    ${mcpHtml(mcp)}
     <p class="gs-links">Other clients: ${links}</p>
     ${agentTicket ? '' : '<p class="gs-note">Ticked when an agent creates its first ticket here.</p>'}`;
   const snippetBody = project
@@ -149,7 +201,7 @@ const boardTickets = () => state.boardData ? state.boardData.columns.flatMap(c =
 /** Everything guideHtml needs, for `project` (or none) and its tickets. @param {Project | null} project
  * @param {Ticket[]} tickets @param {GuidePlace} place */
 function guideModel(project, tickets, place) {
-  return { place, project, tickets, mcpLine: mcpAddLine(location.origin), snippet: project ? agentSnippet(project) : '',
+  return { place, project, tickets, mcp: mcpSetup(location.origin, state.META?.ui?.mcp), snippet: project ? agentSnippet(project) : '',
            steps: guideSteps({ projects: projectCount(project, state.projects.length), tickets, copied: copiedFor(project?.key ?? null) }),
            agentTicket: firstAgentTicket(tickets) };
 }
@@ -194,7 +246,11 @@ function wireGuide(root, m, redraw) {
   if ($('#guideMenuBtn', root)) $('#guideMenuBtn', root).onclick = () => drawer(true);  // phones: the drawer has Help
   if ($('#guideOpen', root)) $('#guideOpen', root).onclick = () => { location.hash = $('#guideOpen', root).dataset.key; };
   root.querySelectorAll('[data-copy]').forEach(b => /** @type {HTMLElement} */ (b).onclick = async () => {
-    if (/** @type {HTMLElement} */ (b).dataset.copy === 'mcp') return copyText(m.mcpLine, $('#guideMcp', root), status, 'the command');
+    const what = /** @type {HTMLElement} */ (b).dataset.copy || '';
+    if (what.startsWith('mcp')) {  // "mcp", or "mcp1" for the second command when both kinds are shown
+      const n = what.slice(3);
+      return copyText(m.mcp.cmds[Number(n)].line, $('#guideMcp' + n, root), status, 'the command');
+    }
     const ok = await copyText(m.snippet, $('#guideSnippet', root), status, 'the CLAUDE.md block');
     if (!ok || !m.project) return;
     markCopied(m.project.key);
@@ -303,6 +359,6 @@ function wireHelpMenu() {
 }
 
 export {
-  REPO_URL, MCP_DOCS_URL, CLIENT_DOCS, mcpAddLine, cmdHtml, projectCount, guideSignature, refreshGuideDialog, agentMade, firstAgentTicket, guideSteps, guideAutoShows, suggestKey,
+  REPO_URL, MCP_DOCS_URL, CLIENT_DOCS, mcpAddLine, mcpSetup, mcpHtml, cmdHtml, projectCount, guideSignature, refreshGuideDialog, agentMade, firstAgentTicket, guideSteps, guideAutoShows, suggestKey,
   feedbackUrl, helpMenuHtml, guideHtml, emptyGuide, boardGuide, guideDialog, closeHelpMenu, wireHelpMenu,
 };

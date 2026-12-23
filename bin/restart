@@ -52,9 +52,9 @@ command -v lsof >/dev/null 2>&1 || { echo "lsof not found: can't tell which proc
 runs_this_checkout() {
   local cmd cwd
   cmd="$(ps -p "$1" -o command= 2>/dev/null)"
+  cmd_runs_our_server "$cmd" && return 0   # same folder, not same text: the path's letter case may differ (TKT-269)
   case "$cmd " in
-    *" $DIR/server.py "*) return 0 ;;
-    *" server.py "*) cwd="$(lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"; [ "$cwd" = "$DIR" ] ;;
+    *" server.py "*) cwd="$(lsof -a -p "$1" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p')"; same_dir "$cwd" "$DIR" ;;
     *) return 1 ;;
   esac
 }

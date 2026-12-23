@@ -22,18 +22,28 @@ Contents: [Before you start](#before-you-start) · [Register the server](#regist
    ```bash
    curl -s http://127.0.0.1:7777/api/v1/health      # {"ok": true, "version": "...", ...}
    ```
-2. **The `lesto` command** on your PATH (`pipx install lesto`; see
-   [reference.md, As an installed package](reference.md#as-an-installed-package-pipx--uvx)). Without a package, use `python3 /path/to/lesto/mcp_server.py` wherever this guide says
-   `lesto mcp`. Both run the same code.
+2. **The command that starts the MCP server.** It depends on how Lesto is installed, and both run the same code:
+
+   | You run Lesto from | Command | Arguments |
+   |---|---|---|
+   | a package (`pipx install lesto`, pip; see [reference.md, As an installed package](reference.md#as-an-installed-package-pipx--uvx)) or the release installer | `lesto` | `mcp` |
+   | a clone of the repository (`bin/setup`, `bin/start`) | `python3` | `/path/to/lesto/mcp_server.py` (the clone's full path) |
+   | uvx, nothing installed | `uvx` | `lesto mcp` |
+
+   A clone has **no `lesto` command**: `lesto mcp` fails there with "command not found", and the client reports a
+   failed connection. Use the second row wherever this guide says `lesto mcp`. The board shows the line for its
+   own install under **Help › Connect an agent**.
 3. **A project to work in:** `lesto project-add ABC "My project"` on the CLI, the board's **New project**, or let an agent call
    `create_project`.
 
 GUI clients (Claude Desktop, Cursor, VS Code) often start without your shell's PATH. If they can't find
-`lesto`, give the absolute path (`which lesto` shows it), as in the examples below.
+`lesto` (or `python3`), give the absolute path (`which lesto` or `which python3` shows it), as in the examples
+below.
 
 ## Register the server
 
-Every client needs the same three things: the command (`lesto` with the argument `mcp`), the name the server is
+Every client needs the same three things: the command ([package or clone](#before-you-start): `lesto` with the
+argument `mcp`, or `python3` with the clone's `mcp_server.py`), the name the server is
 registered under (use `lesto`; the name sets the tool prefix agents see, e.g. `mcp__lesto__get_board`), and
 optional [settings](#settings) as environment variables.
 
@@ -42,10 +52,15 @@ optional [settings](#settings) as environment variables.
 Register once at user scope, so every project on the machine sees it:
 
 ```bash
+# Lesto installed as a package (pipx, pip) or by the release installer:
 claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- lesto mcp
-# from a checkout instead of a package:
+# Lesto run from a clone of the repository (no `lesto` command there); give the clone's full path:
 claude mcp add --scope user lesto -e LESTO_ACTOR=claude -- python3 /path/to/lesto/mcp_server.py
 ```
+
+Run one of the two, not both. In the clone, `python3 "$PWD/mcp_server.py"` fills the path in for you. If you
+registered `-- lesto mcp` for a clone, `claude mcp list` shows `Failed to connect` for `lesto`: run
+`claude mcp remove --scope user lesto`, then the second line.
 
 Check it with `claude mcp list`, or `/mcp` inside a session. `claude mcp list` checks a server only in a folder
 you have already trusted in Claude Code: there it says `lesto: ... ✔ Connected`. In a folder where you have never
@@ -77,6 +92,14 @@ Edit `claude_desktop_config.json`. On macOS it is in `~/Library/Application Supp
 }
 ```
 
+That is for a package. For a clone of the repository, here and in the Cursor and VS Code files below, the two
+lines are `python3` (its absolute path, e.g. `/usr/bin/python3`) and the clone's `mcp_server.py`:
+
+```json
+      "command": "/usr/bin/python3",
+      "args": ["/path/to/lesto/mcp_server.py"],
+```
+
 ### Cursor
 
 Use `~/.cursor/mcp.json` for every project, or `.cursor/mcp.json` in one repository. It has the same shape as
@@ -94,7 +117,7 @@ Claude Desktop's file:
 }
 ```
 
-Then enable `lesto` under Cursor Settings → MCP. Its tools are available to the agent in chat.
+For a clone, change `command` and `args` as shown under [Claude Desktop](#claude-desktop). Then enable `lesto` under Cursor Settings → MCP. Its tools are available to the agent in chat.
 
 ### VS Code (GitHub Copilot agent mode)
 
@@ -114,16 +137,20 @@ Create `.vscode/mcp.json` in the workspace, or run **MCP: Add Server** from the 
 }
 ```
 
+For a clone, change `command` and `args` as shown under [Claude Desktop](#claude-desktop).
+
 ### Any other stdio client
 
-Configure a stdio server with the command `lesto` and the argument `mcp`, or `python3` with
-`/path/to/lesto/mcp_server.py`, plus the environment variables below. The server speaks JSON-RPC over
+Configure a stdio server with the command `lesto` and the argument `mcp` (a package), or `python3` with
+`/path/to/lesto/mcp_server.py` (a clone), plus the environment variables below. The server speaks JSON-RPC over
 stdin/stdout, one message per line, and supports `initialize`, `tools/list`, `tools/call` and `ping`. You can try it
 by hand:
 
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_projects","arguments":{}}}' | lesto mcp
 ```
+
+From a clone, end the line with `| python3 /path/to/lesto/mcp_server.py`.
 
 ## Settings
 
@@ -155,6 +182,7 @@ lesto token create agents --scope write --local      # the first token, written 
 mkdir -p -m 700 ~/.config/lesto
 (umask 077; lesto token create agents --scope write --local > ~/.config/lesto/agents-token)
 claude mcp add --scope user lesto -e LESTO_TOKEN_FILE="$HOME/.config/lesto/agents-token" -- lesto mcp
+# from a clone of the repository, use bin/lesto above and end this line with:  -- python3 /path/to/lesto/mcp_server.py
 ```
 
 If the server is not on `http://127.0.0.1:7777`, add `-e LESTO_URL=<its address>` to that command (and set
@@ -327,8 +355,16 @@ The token is valid but too weak, for example a `read` token used to move a ticke
 Restart the client after changing its MCP configuration. In Claude Code, run `claude mcp list` or `/mcp`
 (``Not checked (folder not trusted; run `claude` here)`` means Claude Code has not been used in that folder yet, not
 that the registration failed: see [Claude Code](#claude-code)). A GUI
-client that can't find `lesto` needs the absolute path to it. Run the `printf ... | lesto mcp` line from
+client that can't find `lesto` needs the absolute path to it. If Lesto runs from a clone of the repository, there
+is no `lesto` command at all: register `python3 /path/to/lesto/mcp_server.py` instead
+([Before you start](#before-you-start)). Run the `printf ... | lesto mcp` line from
 [Any other stdio client](#any-other-stdio-client) to see the server answer outside the client.
+
+**Who can see the clone's path**
+A board that runs from a clone sends the clone's full path (in `ui.mcp` of `GET /api/v1/meta`, for the setup
+guide) only to a caller with the `read` scope. On a board without tokens every caller has implicit `admin` scope,
+so anyone who can reach it, including another machine on your LAN if you opened it up, gets that path too, along
+with everything else on the board. Require tokens ([Tokens](#tokens)) before you expose a board.
 
 **Changes are credited to `claude`**
 The calls don't pass `actor`. Tell each agent, in its agent file, to pass its own name as `actor` on every write

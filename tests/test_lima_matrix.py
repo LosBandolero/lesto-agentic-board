@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness import ROOT, clean_env
+from harness import ROOT, SHELLCHECK, clean_env
 
 SCRIPT = ROOT / "bin" / "lima-matrix"
 GUEST = ROOT / "packaging" / "lima" / "guest-smoke.sh"
@@ -113,9 +113,9 @@ class ScriptShape(unittest.TestCase):
                 r = subprocess.run([BASH, "-n", str(p)], capture_output=True, text=True)
                 self.assertEqual(r.returncode, 0, r.stderr)
 
-    @unittest.skipUnless(shutil.which("shellcheck"), "shellcheck is not installed")
+    @unittest.skipUnless(SHELLCHECK, "shellcheck is not installed")
     def test_shellcheck(self):
-        r = subprocess.run(["shellcheck", "-S", "warning", "-e", "SC2086,SC2034,SC2154,SC2162,SC2012", str(SCRIPT), str(GUEST)],
+        r = subprocess.run([SHELLCHECK, "-S", "warning", "-e", "SC2086,SC2154,SC2162,SC2012", str(SCRIPT), str(GUEST)],
                            capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout)
 
@@ -337,6 +337,82 @@ compgen -A variable | grep -E '^RES_' || true
 
     def test_no_eval_is_left_in_the_script(self):
         self.assertNotRegex("\n".join(code_lines(SCRIPT)), r"\beval\b")
+
+
+class SmokeKeepsResults(unittest.TestCase):
+    """TKT-281: smoke_one must see what parse_results recorded. With a pipe into the function the RES_ variables
+    were set in a subshell and lost, so the table was all SKIP and nothing after `install` ran. limactl is a shell
+    function here that plays the guest; no VM and no real limactl is involved."""
+
+    PHASES = "unpack install check repair uninstall purge".split()
+
+    def smoke(self, guest_cases):
+        with tempfile.TemporaryDirectory() as d:
+            prog = script_functions() + f"""
+OUT={d}; CALLS={d}/calls.txt; : > "$CALLS"
+limactl() {{
+    case $1 in
+        list) echo Running ;;
+        copy|start|stop) ;;
+        shell)   # limactl shell <inst> -- sudo bash <script> <phase>
+            echo "${{@: -1}}" >> "$CALLS"
+            case ${{@: -1}} in
+{guest_cases}
+            esac ;;
+        *) echo "unexpected limactl $*" >&2; return 9 ;;
+    esac
+}}
+smoke_one ubuntu2404 /nonexistent/lesto-0-linux-arm64.zip
+print_table ubuntu2404; echo "table_rc=$?"
+"""
+            r = subprocess.run(["/bin/bash" if os.access("/bin/bash", os.X_OK) else BASH, "-c", prog], capture_output=True,
+                               text=True, env=dict(clean_env(), PATH="/usr/bin:/bin", HOME=d), timeout=30)
+            calls = (Path(d) / "calls.txt").read_text().split()
+            log = (Path(d) / "ubuntu2404.log").read_text()
+        row = [ln.split() for ln in r.stdout.splitlines() if ln.startswith("ubuntu2404")]
+        self.assertEqual(len(row), 1, r.stdout + r.stderr)
+        return r, row[0][1:], calls, log
+
+    def test_a_healthy_guest_gives_an_all_pass_row_and_every_phase_runs(self):
+        r, row, calls, log = self.smoke("""
+                unpack) echo unpacked ;;
+                install) echo "some installer noise"; echo "RESULT install PASS exit 0" ;;
+                check) echo "RESULT status PASS"; echo "RESULT port PASS 7801"; echo "RESULT health PASS 200" ;;
+                repair) echo "RESULT repair PASS" ;;
+                uninstall) echo "RESULT uninstall PASS" ;;
+                purge) echo "RESULT purge PASS" ;;""")
+        self.assertEqual(r.stderr, "")
+        self.assertEqual(row, ["PASS"] * 7, r.stdout)
+        self.assertEqual(calls, self.PHASES, "every phase must run once, in order")
+        self.assertIn("table_rc=0", r.stdout)
+        self.assertIn("RESULT install PASS", log)
+
+    def test_a_failed_install_shows_fail_and_goes_straight_to_the_clean_up(self):
+        r, row, calls, _ = self.smoke("""
+                unpack) echo unpacked ;;
+                install) echo "RESULT install FAIL exit 1"; return 1 ;;
+                uninstall) echo "RESULT uninstall PASS" ;;
+                purge) echo "RESULT purge PASS" ;;
+                *) echo "RESULT status PASS" ;;""")
+        self.assertEqual(row, ["FAIL"] + ["SKIP"] * 6, r.stdout)
+        self.assertEqual(calls, ["unpack", "install", "uninstall", "purge"])
+        self.assertIn("table_rc=1", r.stdout)
+
+    def test_a_mixed_run_reports_each_step_as_the_guest_said(self):
+        r, row, calls, _ = self.smoke("""
+                unpack) : ;;
+                install) echo "RESULT install PASS" ;;
+                check) echo "RESULT status PASS"; echo "RESULT port PASS"; echo "RESULT health FAIL no 200" ;;
+                repair) echo "RESULT repair SKIP" ;;
+                uninstall) echo "RESULT uninstall PASS" ;;
+                purge) echo "RESULT purge PASS" ;;""")
+        self.assertEqual(row, ["PASS", "PASS", "PASS", "FAIL", "SKIP", "PASS", "PASS"], r.stdout)
+        self.assertEqual(calls, self.PHASES)
+        self.assertIn("table_rc=1", r.stdout)
+
+    def test_no_function_that_sets_results_is_fed_by_a_pipe(self):
+        for ln in code_lines(SCRIPT):
+            self.assertNotRegex(ln.split(" #")[0], r"\|\s*(parse_results|record)\b", "a pipe runs it in a subshell: " + ln.strip())
 
 
 class GuestUnpack(unittest.TestCase):

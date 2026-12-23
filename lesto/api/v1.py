@@ -331,6 +331,7 @@ def get_openapi(ctx, tx, req):
 
 
 def get_meta(ctx, tx, req):
+    """Open to anyone, so `ui.mcp` carries the checkout's path only with read (TKT-285; as get_health does; ADR-0009 §11, §12)."""
     labels = {}
     for statuses in tx.workflows.all_statuses():
         labels.update({s["id"]: s["label"] for s in core.parse_statuses(statuses)})
@@ -338,12 +339,12 @@ def get_meta(ctx, tx, req):
             "types": list(core.TYPES), "priorities": list(core.PRIORITIES), "status_kinds": list(core.STATUS_KINDS),
             "scopes": list(SCOPES),
             "ui": {"photos": core.face_photos(), "stuck_days": core.STUCK_DAYS, "statuses": core.DEFAULT_STATUSES,
-                   "status_labels": labels}}
+                   "status_labels": labels, "mcp": core.mcp_setup(scope_allows(ctx.scope, "read"))}}
 
 
 def get_health(ctx, tx, req):
-    """ok, version and build for anyone; exposed, backups and database with read (ADR-0009 §11, the one handler
-    allowed to look at the scope)."""
+    """ok, version and build for anyone; exposed, backups and database with read (ADR-0009 §11; with get_meta, the
+    only handlers allowed to look at the scope, §12)."""
     full = core.health(None, None, {}, {})
     out = {"ok": full["ok"], "version": full["version"], "build": full["build"]}
     if scope_allows(ctx.scope, "read"):
