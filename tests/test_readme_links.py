@@ -12,6 +12,8 @@ import doc_links
 from harness import ROOT
 
 README = ROOT / "README.md"
+# The only pictures not served from the repository: the scanner's badge (TKT-293).
+BADGE_IMAGES = "https://m8ven.ai/badge/"
 
 
 class Scanner(unittest.TestCase):
@@ -93,9 +95,20 @@ class Readme(unittest.TestCase):
         images += [self.defs.get(label, label) for label in re.findall(r"!\[[^\]]*\]\[([^\]]+)\]", doc_links.prose(self.text))]
         images += re.findall(r"""<(?:img|source)\b[^>]*?\bsrc(?:set)?=["']([^"'\s]+)""", self.text)
         self.assertGreaterEqual(len(images), 3, images)
+        badges = [url for url in images if url.startswith(BADGE_IMAGES)]
+        self.assertEqual(len(badges), 1, "the M8ven Verified badge under the logo (the owner's, TKT-293)")
         for url in images:
+            if url in badges:
+                continue
             with self.subTest(image=url):
                 self.assertTrue(url.startswith(doc_links.RAW), url)
+
+    def test_the_badge_links_to_its_report(self):
+        """The badge is the one picture served from outside the repository; it stays right under the logo."""
+        m = re.search(r"</picture>\n\n\[!\[M8ven Verified\]\((\S+)\)\]\((\S+)\)\n\n\*\*A task board", self.text)
+        self.assertTrue(m, "the badge line is missing or has moved")
+        self.assertTrue(m.group(1).startswith(BADGE_IMAGES + "mcp/losbandolero-lesto-agentic-board-"), m.group(1))
+        self.assertTrue(m.group(2).startswith("https://m8ven.ai/mcp/losbandolero-lesto-agentic-board-"), m.group(2))
 
     def test_a_definition_is_labelled_with_its_path(self):
         """`[docs/mcp.md]: .../blob/main/docs/mcp.md`: the label says where the link goes, so the source reads like

@@ -58,6 +58,50 @@ The database keys (`LESTO_DATABASE_URL`, `LESTO_DB_*`, the PostgreSQL pool setti
 Each key also works with its pre-rename `BATON_` or `TICKETING_` prefix; when more than one is set, `LESTO_` wins,
 then `BATON_`.
 
+## Files outside the data folder
+
+Everything an instance owns is in its data folder: `lesto.db`, `config.env`, `lesto.lock`, `logs/`, `backups/`,
+exports. This is every other path the code reads or writes, and when (TKT-293). Nothing here is read unless the
+line says so; a path that is missing is skipped, never created by a read.
+
+**Any install** (a clone, pipx, uvx, the release zip):
+
+| Path | Read or written | By, and when |
+|---|---|---|
+| the file `LESTO_CONFIG_FILE` names | read | the server and the local commands (`lesto db`, `restore`, `snapshot`, `token --local`), in place of `<data dir>/config.env`. Environment only: a line in a `config.env` cannot set it |
+| the file `LESTO_DB_PASSWORD_FILE` names | read | the same programs, only when that key is set. Must be a regular file of the running user with mode 600, else exit 2 |
+| a PostgreSQL CA bundle (`sslrootcert`) | read | the PostgreSQL driver, when the database settings name one |
+| `LESTO_DB`, `LESTO_BACKUP_DIR`, `LESTO_LOG_FILE` | read, written | the server, when set to a place outside the data folder |
+| `LESTO_MIRROR_DIR` | written; read to restore | the server, when set: the off-machine copy of the snapshots |
+| `LESTO_FACES_DIR` | read | the server, when set: portrait photos |
+| the system temp folder | written, then removed | `lesto-inspect-*` (mode 0700): a copy of the SQLite file while the installer, the wizard or a local command looks at it without changing its folder |
+| the file `LESTO_TELEGRAM_TOKEN_FILE` names | read | the server, when set to an absolute path (a relative one is inside the data folder) |
+| the file `LESTO_TOKEN_FILE` names | read | the `lesto` CLI and `lesto mcp` ([Token files](#token-files-tkt-264)) |
+| `~/Library/LaunchAgents/`, `/Library/LaunchDaemons/` (macOS), `~/.config/systemd/user/` (Linux) | read, written | `bin/install-service` in a clone, when you run it |
+
+**An install made by `install.sh` from the release zip** (Linux with systemd; [ADR-0013](adr/0013-installer-and-service-architecture.md)):
+
+| Path | Read or written | By, and when |
+|---|---|---|
+| `/etc/lesto/config.env` | read, written | the settings: mode 0644, root's. Written by `sudo lesto setup` (the old one is kept as `config.env.bak`). Read by the service (its unit sets `LESTO_CONFIG_FILE=/etc/lesto/config.env`), by `lesto service status` (the port and the bind address, for any user), and by `lesto setup`, `install.sh` and `uninstall.sh` |
+| `/etc/lesto/db-password` | read, written | the PostgreSQL password: mode 0600, the service account's. Written by `lesto setup` only when the database is PostgreSQL, read by the service because `config.env` then sets `LESTO_DB_PASSWORD_FILE`, and by `lesto setup` to offer the current password again. With SQLite the file does not exist and is never opened |
+| `/etc/lesto/admin-token` | written | `install.sh --unattended`, once, when the wizard chose network `all`: the first admin token (0600, root). `LESTO_SETUP_TOKEN_FILE` names another file |
+| `/var/lib/lesto` | read, written | the data folder (`/Library/Application Support/Lesto` on macOS) |
+| `/var/log/lesto` | written | the log (`/Library/Logs/Lesto` on macOS) |
+| `/opt/lesto` | written | the program files; `/opt/lesto.new`, `/opt/lesto.prev` and `/opt/lesto.failed` during and after an upgrade |
+| `/usr/local/bin/lesto` | written | a link to `/opt/lesto/bin/lesto` |
+| `/etc/systemd/system/lesto.service` | read, written | `lesto service install` and `uninstall` (`/Library/LaunchDaemons/com.lesto.server.plist` on macOS) |
+| `/etc/os-release`, `/run/systemd/system` | read | `install.sh`: which Linux this is, and whether systemd runs |
+| `/usr/lib/systemd/system`, `/root`, `/home` | read | `install.sh`: looks for a unit of another Lesto install (`~/.config/systemd/user/`) before it adds one |
+| `/run/lesto-install.lock` | written, then removed | `install.sh` and `uninstall.sh`: one run at a time |
+
+`/etc/lesto/config.env` holds no secret when the wizard wrote it: `LESTO_PORT`, `LESTO_HOST` (with
+`LESTO_ALLOW_REMOTE` off loopback), and for PostgreSQL `LESTO_DATABASE_URL` without a password plus
+`LESTO_DB_PASSWORD_FILE`. That is why it is world-readable, and why `lesto service status` works without `sudo`.
+If you add `LESTO_DB_PASSWORD` to it by hand, the server warns at startup until you `chmod 600` it. A server
+started by hand (`lesto serve`, `bin/start`) never opens `/etc/lesto/config.env` unless you export
+`LESTO_CONFIG_FILE=/etc/lesto/config.env` yourself.
+
 ## What's in a checkout
 
 | Piece | What it's for |

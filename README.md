@@ -349,6 +349,29 @@ Bugs, ideas and trouble installing go to [GitHub issues](https://github.com/LosB
 numbers in the docs and history are tickets on the maintainer's own Lesto board, which is not public; its workflow
 is the default columns plus `blocked` (work waiting on something outside the code).
 
+### What Lesto reads and writes outside its data folder
+
+Lesto keeps its tickets, settings (`config.env`), logs and snapshots in one data folder (`data/` in a clone, the
+platform's per-user data folder for a package). It goes outside that folder only for these:
+
+- **`/etc/lesto/config.env`**, the settings file of an install made by the release zip's `install.sh`. A code
+  scanner may flag it as a "sensitive path" because it is under `/etc`. It is a plain `KEY=VALUE` file, mode 0644,
+  written by `sudo lesto setup`, and holds the port, the bind address and, for PostgreSQL, the database address
+  without its password. The server reads it only when the environment variable `LESTO_CONFIG_FILE` names it, which
+  the installed service's unit file does; `lesto serve` from a clone, pipx or uvx reads `config.env` in its data
+  folder instead. `lesto service status` reads the port and the bind address from it to print the board's address,
+  and `lesto setup`, `install.sh` and `uninstall.sh` (all run by you, as root) read it too. A missing file is not
+  an error.
+- **`/etc/lesto/db-password`** (mode 0600, the service account's), only when you chose PostgreSQL in the wizard. The
+  server reads a password file only when `LESTO_DB_PASSWORD_FILE` names one, and refuses one that others can read.
+- **The folders and files you name in settings:** `LESTO_MIRROR_DIR`, `LESTO_BACKUP_DIR`, `LESTO_LOG_FILE`,
+  `LESTO_FACES_DIR`, `LESTO_DB`, `LESTO_TELEGRAM_TOKEN_FILE`, a PostgreSQL CA bundle, and `LESTO_TOKEN_FILE` for the
+  CLI and the MCP server.
+- **Service files**, written only when you run an installer: a LaunchAgent, LaunchDaemon or systemd unit, and for
+  the release zip `/opt/lesto`, `/usr/local/bin/lesto`, `/var/lib/lesto` and `/var/log/lesto`.
+
+The full list, path by path: [docs/reference.md, Files outside the data folder][docs/reference.md#files-outside-the-data-folder].
+
 ## License
 
 Lesto is licensed under the [Apache License 2.0][LICENSE]. Copyright 2026 the Lesto authors; see [NOTICE]
@@ -382,6 +405,7 @@ installed by `bin/setup --postgres`) is LGPL-3.0 and is not included in this rep
 [docs/operations/wizard-database-rules.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operations/wizard-database-rules.md
 [docs/reference.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md
 [docs/reference.md#durability-in-detail]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#durability-in-detail
+[docs/reference.md#files-outside-the-data-folder]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#files-outside-the-data-folder
 [docs/reference.md#listening-off-loopback-tkt-57]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#listening-off-loopback-tkt-57
 [docs/reference.md#renamed-from-baton]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#renamed-from-baton
 [docs/reference.md#settings]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/reference.md#settings

@@ -326,6 +326,42 @@ TOOLS = [
          **ACTOR_FIELD}}},
 ]
 
+# TKT-292: the MCP tool annotations, so a host can tell a read from a write and warn before a delete. Per tool:
+# (readOnlyHint, destructiveHint, idempotentHint), each as the handler really behaves:
+# - read-only: the handler only sends GET (watch_events too: the cursor is kept by the caller, not the board);
+# - destructive: it deletes, or overwrites with no copy left on the board. Ticket edits are not: a ticket's history
+#   keeps every old value. A project's old description is not kept, and a label merge or removal can't be told
+#   apart afterwards;
+# - idempotent: the same call again changes nothing more on the board (it may answer with an error: a second
+#   delete is not_found, a second create_project a conflict). update_ticket and move_ticket are not, because each
+#   call with a `comment` adds that comment again; rename_label is not, because a rename onto the same name
+#   writes a history entry and an event every time.
+# openWorldHint is false for every tool: they talk to one Lesto board (LESTO_URL) and nothing else.
+TOOL_HINTS = {
+    "list_projects": (True, False, True),
+    "create_project": (False, False, True),
+    "get_board": (True, False, True),
+    "list_tickets": (True, False, True),
+    "get_ticket": (True, False, True),
+    "create_ticket": (False, False, False),
+    "update_ticket": (False, False, False),
+    "move_ticket": (False, False, False),
+    "add_comment": (False, False, False),
+    "release": (False, False, False),
+    "recent_activity": (True, False, True),
+    "watch_events": (True, False, True),
+    "delete_ticket": (False, True, True),
+    "list_comments": (True, False, True),
+    "list_releases": (True, False, True),
+    "update_project": (False, True, True),
+    "rename_label": (False, True, False),
+    "delete_release": (False, True, True),
+}
+for _tool in TOOLS:  # a tool without an entry stops the server at start (KeyError), so none ships unannotated
+    _read_only, _destructive, _idempotent = TOOL_HINTS[_tool["name"]]
+    _tool["annotations"] = {"readOnlyHint": _read_only, "destructiveHint": _destructive,
+                            "idempotentHint": _idempotent, "openWorldHint": False}
+
 
 def compact_ticket(t):
     c = {k: t[k] for k in ("key", "title", "status", "type", "priority", "assignee", "labels", "parent")}

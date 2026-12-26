@@ -11,8 +11,8 @@ your MCP client ──stdio──> lesto mcp ──HTTP──> lesto serve (the 
 
 Contents: [Before you start](#before-you-start) · [Register the server](#register-the-server) ·
 [Settings](#settings) · [Tokens](#tokens) · [Who did it: `actor`](#who-did-it-actor) ·
-[Tool reference](#tool-reference) · [Following changes: the cursor loop](#following-changes-the-cursor-loop) ·
-[Troubleshooting](#troubleshooting)
+[Tool reference](#tool-reference) · [Tool annotations](#tool-annotations) ·
+[Following changes: the cursor loop](#following-changes-the-cursor-loop) · [Troubleshooting](#troubleshooting)
 
 ## Before you start
 
@@ -277,6 +277,53 @@ empty release. Each is one call to Lesto's `/api/v1`. Changing a project's workf
 
 **Errors** come back as a tool error whose text starts with the API's stable code, e.g.
 `Error: not_found: ...` or `Error: validation_failed: name can't be empty`. Agents can act on the code.
+
+## Tool annotations
+
+Every tool in `tools/list` carries an `annotations` object with the four MCP hints, each an explicit `true` or
+`false`, so a host can tell a read from a write and warn before a delete:
+
+```json
+{"name": "delete_ticket", "annotations": {"readOnlyHint": false, "destructiveHint": true,
+                                          "idempotentHint": true, "openWorldHint": false}}
+```
+
+| Tool | Read-only | Destructive | Idempotent |
+|---|---|---|---|
+| `list_projects` | yes | no | yes |
+| `create_project` | no | no | yes |
+| `get_board` | yes | no | yes |
+| `list_tickets` | yes | no | yes |
+| `get_ticket` | yes | no | yes |
+| `create_ticket` | no | no | no |
+| `update_ticket` | no | no | no |
+| `move_ticket` | no | no | no |
+| `add_comment` | no | no | no |
+| `release` | no | no | no |
+| `recent_activity` | yes | no | yes |
+| `watch_events` | yes | no | yes |
+| `delete_ticket` | no | **yes** | yes |
+| `list_comments` | yes | no | yes |
+| `list_releases` | yes | no | yes |
+| `update_project` | no | **yes** | yes |
+| `rename_label` | no | **yes** | no |
+| `delete_release` | no | **yes** | yes |
+
+- **Read-only** (`readOnlyHint`): the tool only reads the board. `watch_events` counts: you keep the cursor, the
+  board stores nothing for it.
+- **Destructive** (`destructiveHint`): the tool deletes, or overwrites something the board keeps no copy of.
+  `update_project` replaces the name and description, and the old description is not kept; `rename_label` merges
+  or removes a label on many tickets at once. `update_ticket` and `move_ticket` are not destructive: a ticket's
+  history keeps every old value.
+- **Idempotent** (`idempotentHint`): the same call again changes nothing more. It may answer with an error
+  instead: a second `delete_ticket` is `not_found`, a second `create_project` with the same key a conflict.
+  `update_ticket` and `move_ticket` are not idempotent, because a call with a `comment` adds that comment again.
+  `rename_label` is not either: renaming a label onto its own name is recorded in the history every time.
+- **Open world** (`openWorldHint`) is `false` for every tool: they talk to your Lesto board (`LESTO_URL`) and
+  nothing else.
+
+The hints describe the tools; they are not access control. What a client may do is decided by its
+[token](#tokens).
 
 ## Following changes: the cursor loop
 

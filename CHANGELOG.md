@@ -13,6 +13,28 @@ page.
 
 ## [Unreleased]
 
+## [0.6.10] - 2026-12-26
+
+### Added
+- **MCP tools say what they do before they are called** (TKT-292). Each of the 18 tools in `tools/list` now carries
+  an `annotations` object with the four MCP hints as explicit booleans: `readOnlyHint`, `destructiveHint`,
+  `idempotentHint` and `openWorldHint`. A host can show a read as a read and warn before `delete_ticket`,
+  `delete_release`, `rename_label` or `update_project`. `openWorldHint` is `false` everywhere: the tools talk to
+  your Lesto board only. The table is in [docs/mcp.md](docs/mcp.md#tool-annotations). The hints describe the
+  tools; they don't change what a token may do.
+
+### Changed
+- **The docs say which files Lesto touches outside its data folder, and why** (TKT-293). A code scanner flagged
+  the read of `/etc/lesto/config.env` as a "sensitive path". It is the settings file of an install made by
+  `install.sh` (mode 0644, no secret; a PostgreSQL password is in `/etc/lesto/db-password`, mode 0600, and is read
+  only when `LESTO_DB_PASSWORD_FILE` names it). The server reads it only when `LESTO_CONFIG_FILE` names it, as
+  the installed service does; `lesto service status` reads the port and the bind address from it. README has a
+  short list under **Contributing and security**, and `docs/reference.md` has every path under
+  **Files outside the data folder**. No code changed. The README also shows the M8ven Verified badge under the logo.
+
+### Upgrading
+- Nothing to do. An MCP client picks the hints up the next time it starts the server; the rest is docs.
+
 ## [0.6.9] - 2026-12-23
 
 ### Added
@@ -314,7 +336,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.10...HEAD
+[0.6.10]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.6...v0.6.7
