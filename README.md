@@ -5,6 +5,8 @@
   <img src="https://raw.githubusercontent.com/LosBandolero/lesto-agentic-board/main/design/lesto-logo/pocket/mark.svg" width="72" alt="Lesto logo">
 </picture>
 
+[![M8ven Verified](https://m8ven.ai/badge/mcp/losbandolero-lesto-agentic-board-dxv87a?variant=verified&v=e488acd3d94a3e68ea9488c2049cc0df)](https://m8ven.ai/mcp/losbandolero-lesto-agentic-board-dxv87a?s=readme)
+
 **A task board for your AI agent team.** Lesto (Italian for "quick, nimble") is a small, local, Jira-like tracker
 that you and your AI coding agents share. Agents read the board, pick up tickets, move them and comment through an
 MCP server; you watch and steer from a web board. It runs on your own machine, keeps its data in one SQLite file,
