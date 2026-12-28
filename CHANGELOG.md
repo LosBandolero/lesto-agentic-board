@@ -13,6 +13,66 @@ page.
 
 ## [Unreleased]
 
+## [0.6.11] - 2026-12-29
+
+### Security
+- **The systemd service no longer lets root open the log file by name** (TKT-314). **Affected: every install made
+  with `install.sh` on Linux (a systemd service), up to and including 0.6.10.** Not affected: checkouts and
+  pipx/pip installs (no root process involved), and macOS as far as launchd's published source shows (it opens
+  the log as the service account; not verified on a current macOS). The unit had `StandardOutput=append:/var/log/lesto/server.log`. systemd opens that path as
+  root, following symbolic links and creating a missing file, and `/var/log/lesto` belongs to the service account
+  `lesto` (the server rotates its own log). **What an attacker needs:** control of the `lesto` account, for
+  example through a flaw in the server; no action by an admin. They put a link at `server.log`, end the process,
+  and at the automatic restart five seconds later root appends the service's output to the file the link names
+  (or creates it): a root-owned append, of the service's output, to a file of the attacker's choice, which is a
+  path to root. **Now** the unit sends stdout and stderr to the
+  journal, and the server opens `server.log` itself, as `lesto`, refusing links (`O_NOFOLLOW`) and anything that
+  is not a regular file; its log rotation does the same. If it cannot open the file it says so in the journal,
+  logs there and starts all the same. Not yet run under a real systemd (no Linux VM, TKT-298); the tests cover
+  the unit text and the server's side.
+- **`install.sh` no longer follows a symbolic link in the log directory** (TKT-313). `/var/log/lesto` belongs to
+  the service account, and until now the installer, running as root, created `server.log` there by name and gave
+  it to the service account. A link named `server.log` that led nowhere was followed: root created the file it
+  pointed at, anywhere on the machine, and handed it to the service account. **Affected:** every Linux install
+  made or upgraded with `install.sh` up to and including 0.6.10. **What an attacker needs:** control of the
+  service account `lesto` first (a compromised server process, for example), and then an administrator running
+  `install.sh` (every upgrade and repair does); with both, the service account could become root. A local user
+  without the service account cannot use it (the directory is `0750 lesto`), and nothing is exploitable over
+  the network by itself. **Now:** `install.sh` refuses, before it changes anything, when `server.log` is a link
+  or anything else than a regular file, and names the path; it creates the file without following links and sets
+  its owner on the open file, never by name; an existing log is left as it is. A link is refused and not
+  replaced, so that you see it: Lesto never puts one there. Also hardened: the admin token file of an unattended
+  install is created exclusively and written through its open descriptor (a `LESTO_SETUP_TOKEN_FILE` that is a
+  link leading nowhere is no longer written through), and the "last lines of the log" of a failed install are
+  not read through a link.
+
+### Upgrading
+- **Security fix for the systemd service (TKT-314): upgrading with the new zip is the fix.** `install.sh` rewrites
+  `/etc/systemd/system/lesto.service`, reloads systemd and restarts the service, as on every upgrade. Check
+  afterwards: `systemctl show lesto -p StandardOutput -p StandardError` says `journal` twice, and
+  `sudo journalctl -u lesto -n 5` ends with `Lesto logs to /var/log/lesto/server.log from here on`. You keep
+  reading `/var/log/lesto/server.log`; `sudo journalctl -u lesto` now also shows why a service did not start
+  when the file has nothing new. If the journal says `cannot open the log file`, see
+  [operating.md, section 3](docs/operating.md#3-logs) (usually a `server.log` owned by root: `sudo rm` it and
+  restart). A unit you edited by hand keeps the marker in its first line and is replaced too; put your changes
+  in a drop-in (`sudo systemctl edit lesto`) instead.
+- **If you cannot upgrade yet** (TKT-314), close the hole on the installed version with a drop-in, then restart:
+  `sudo mkdir -p /etc/systemd/system/lesto.service.d`, then
+  `printf '[Service]\nStandardOutput=journal\nStandardError=journal\n' | sudo tee /etc/systemd/system/lesto.service.d/10-journal.conf`,
+  then `sudo systemctl daemon-reload && sudo systemctl restart lesto`. That version then logs only to the journal
+  (`sudo journalctl -u lesto`) until you upgrade.
+- **After a rollback to 0.6.10 or older the hole is open again** (TKT-314): a rollback, by hand or the automatic
+  one of `install.sh` when the new version does not become healthy, restores the old unit with its `append:`
+  lines. The drop-in above survives a rollback; keep it, or apply it again, until an upgrade succeeds.
+  `install.sh` says so when it rolls back.
+- **Security fix for `install.sh` (TKT-313): upgrading with the new zip is the fix.** Run the `install.sh` of
+  this version, as for every upgrade; nothing else changes, no schema change. Check an existing install first,
+  or at any time: `sudo ls -l /var/log/lesto/server.log` must show a regular file (the line starts with `-`,
+  owner `lesto`), not a link (`l`, with `->`). If it is a link, something that runs as `lesto` put it there:
+  look at where it points and whether that file exists and since when, remove the link
+  (`sudo rm /var/log/lesto/server.log`) and treat the service account as compromised. The new `install.sh`
+  stops with exit 2 and this path in its message if it finds one, before it stops the running service.
+
 ## [0.6.10] - 2026-12-26
 
 ### Added
@@ -336,7 +396,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.10...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.11...HEAD
+[0.6.11]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...v0.6.9
 [0.6.8]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.7...v0.6.8

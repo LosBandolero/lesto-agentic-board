@@ -269,7 +269,12 @@ The steps above are SQLite's. On PostgreSQL there are no snapshots or mirror: ba
 
 **Logs** (`log`, `rotate_log_if_needed`): launchd points stdout/stderr at `data/logs/server.log`; the
 server rotates it at 5 MB, keeping 5, by renaming and `dup2`-ing a fresh file onto fds 1 and 2. It
-only rotates when fd 1 really is that file.
+only rotates when fd 1 really is that file. Under the installer's systemd unit stdout is the journal, and the
+server opens the file itself (`open_own_log`, step 0 of `main`, before the configuration checks, the bind and the
+lock): only when `LESTO_LOG_FILE` is set and fd 1 is not already that file, with `O_NOFOLLOW`, regular files only,
+mode 0640 less the umask. Rotation re-creates the file with the same open. If it fails, one line on stderr (the
+journal) and logging stays there; the server starts all the same (TKT-314, ADR-0013 §4 addendum). No root process
+opens a name in the log folder, which the service account owns.
 
 ## 5. Concurrency model
 

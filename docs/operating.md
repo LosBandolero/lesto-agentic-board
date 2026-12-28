@@ -211,7 +211,41 @@ With PostgreSQL the tickets live in your database server instead; see
 ## 3. Logs
 
 - `<data>/logs/server.log`, rotated by the server itself at 5 MB, keeping `server.log.1` to `.5`
-  (`LESTO_LOG_MAX_BYTES`, `LESTO_LOG_KEEP`). The service's stdout and stderr go to the same file.
+  (`LESTO_LOG_MAX_BYTES`, `LESTO_LOG_KEEP`). The service's stdout and stderr go to the same file. The installer
+  puts it at `/var/log/lesto/server.log` (Linux) and `/Library/Logs/Lesto/server.log` (macOS).
+- **The installer on Linux (systemd): `sudo journalctl -u lesto` as well.** The server opens `server.log` itself,
+  as the `lesto` account; systemd only gets what is written before that, and what the server cannot put in the
+  file (TKT-314). So when the service does not start and `server.log` has nothing new, look there:
+  `sudo journalctl -u lesto -n 50`, or `sudo lesto service status`. Each start leaves one line,
+  `Lesto logs to /var/log/lesto/server.log from here on`; everything after it is in the file, including a refused
+  setting or a busy port.
+- If the journal says `cannot open the log file /var/log/lesto/server.log`, the server is running and logs to the
+  journal instead. It never follows a link at that name and never replaces what is there. Look first:
+  `sudo ls -l /var/log/lesto/`. A file owned by `root` (left by an older version's systemd) is harmless: remove it
+  with `sudo rm /var/log/lesto/server.log` and `sudo lesto service restart`. A link (`l`, with `->`) was put there
+  by something running as `lesto`: note where it points, remove it the same way, and treat the service account as
+  compromised.
+- **An install up to 0.6.10 that cannot be upgraded yet** (TKT-314): its unit lets systemd, as root, open
+  `server.log` by name in a folder the `lesto` account owns, so whoever controls that account can make root
+  append to any file at the next restart. Until you upgrade, send the unit's output to the journal with a drop-in:
+
+  ```sh
+  sudo mkdir -p /etc/systemd/system/lesto.service.d
+  printf '[Service]\nStandardOutput=journal\nStandardError=journal\n' | sudo tee /etc/systemd/system/lesto.service.d/10-journal.conf
+  sudo systemctl daemon-reload
+  sudo systemctl restart lesto
+  systemctl show lesto -p StandardOutput -p StandardError    # both must say journal
+  ```
+
+  **After a rollback to 0.6.10 or older, the drop-in is needed again.** A rollback, by hand or the automatic
+  one of `install.sh` when the new version does not become healthy, puts the old unit back, and with it the
+  `append:` lines. A drop-in that is already there survives it (`lesto service install` replaces only
+  `lesto.service`, never the `lesto.service.d` folder): keep it, or add it again with the commands above, until an
+  upgrade succeeds.
+
+  From then on that version logs only to the journal (`sudo journalctl -u lesto`); `server.log` stops growing and
+  is not rotated. After the upgrade the server writes `server.log` again; remove the drop-in then
+  (`sudo rm -r /etc/systemd/system/lesto.service.d && sudo systemctl daemon-reload`), though leaving it is harmless.
 - An unexpected error answers `{"error": "internal error", "id": "1a2b3c4d"}`; search the log for
   `internal error 1a2b3c4d` to find the traceback.
 - The startup line names the version: `Lesto X.Y.Z running at ...`.

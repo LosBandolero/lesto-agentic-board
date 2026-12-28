@@ -233,6 +233,9 @@ don't own (TKT-176), `RestartPreventExitStatus=2`, the server's own log rotation
 
 **The unit (Linux):**
 
+(Its `StandardOutput` and `StandardError` lines were changed by TKT-314; see the addendum at the end of this
+section.)
+
 ```ini
 # lesto packaged install: /opt/lesto (written by lesto service 1.0.0). Settings: /etc/lesto/config.env
 [Unit]
@@ -254,8 +257,8 @@ Restart=always
 RestartSec=5
 RestartPreventExitStatus=2
 TimeoutStopSec=30
-StandardOutput=append:/var/log/lesto/server.log
-StandardError=append:/var/log/lesto/server.log
+StandardOutput=journal
+StandardError=journal
 # Hardening. Writes go only to the data and log dirs (fsync'd SQLite, snapshots, the lock, log rotation).
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -319,6 +322,56 @@ which ADR-0008 reserved for Lesto. They belong to the **packaged** install from 
 can't collide with a packaged install on the same machine, such as `com.lesto.checkout` / `lesto-checkout.service`.
 `bin/restore` currently lists `com.lesto.server` among the labels it stops in a checkout; that line goes (code
 change, §9), so a checkout tool never stops a packaged daemon.
+
+#### Addendum (2026-12-29, TKT-314, software-architect's design on the ticket): the unit logs to the journal
+
+The unit above was first written with `StandardOutput=append:/var/log/lesto/server.log` and the same for
+`StandardError`. Those two lines are now `StandardOutput=journal` and `StandardError=journal`; nothing else in the
+unit changed, and the LaunchDaemon is unchanged.
+
+**Why.** systemd (PID 1, root) opens an `append:` path itself, before it applies the mount namespace and before it
+switches to `User=`, with a plain `open()` that follows symbolic links and creates a missing file (read in the
+v252 and v255 sources). `/var/log/lesto` belongs to the service account, because the server rotates its own log
+(rename and re-create, TKT-10). So whoever controls the service account could put a link at `server.log`, let the
+process exit, and have root append the service's output to any file at the next restart, with no action by an
+admin. TKT-313 closed the same door in `install.sh`; this was the larger half.
+
+**The design.**
+- The unit sends stdout and stderr to the journal. What is written before the server has its own file (a missing
+  interpreter, an import error, a failure in the wrapper) is in `journalctl -u lesto`.
+- The server opens `LESTO_LOG_FILE` itself, as the service account: `O_WRONLY|O_CREAT|O_APPEND|O_NOFOLLOW`, mode
+  0640 less the umask (0600 under the unit's `UMask=0077`), regular files only, and puts it on fds 1 and 2
+  (`open_own_log` in `server.py`). It does so only when `LESTO_LOG_FILE` is set and stdout is not already that
+  file, so launchd installs and checkouts, whose service manager hands the server the file, are untouched. This is
+  step 0 of the start: before the configuration checks, the bind and the instance lock, whose order (ADR-0010 §4)
+  is unchanged; it touches nothing but the log, and it leaves one line in the journal naming the file.
+- The rotation of TKT-10 uses the same open, so a link planted at the name between the rename and the re-create is
+  not followed either.
+- If the file cannot be opened (a link, a FIFO, a file that root left there with mode 0600) the server says so in
+  one line on stderr, which is the journal, and keeps logging there. A log is never a reason not to start. The
+  admin removes what is at the name and restarts.
+- Everything in the log folder is now done by the service account, so a link planted there leads nowhere that
+  account could not already write.
+
+**Upgrade.** `install.sh` runs `lesto service install` on every install and upgrade; it replaces a unit that
+carries the marker, runs `systemctl daemon-reload` and restarts. The new server appends to the existing
+`server.log`. Nothing to migrate. `install.sh` still creates `server.log` for the service account and still refuses
+a link there (TKT-313): no longer needed by systemd, kept as a cheap check.
+
+**Rejected.** A root-owned log directory with a pre-created file (breaks the server's own rotation, needs
+logrotate with copytruncate and a second owner of the file); `LogsDirectory=` (it only creates and chowns the
+directory, systemd would still open the file as root); the journal only (drops `server.log`, the rotation of
+TKT-10, and every doc and in-product hint that names the file). The "journald for the logs" alternative rejected
+below stays rejected as the *only* log; the journal is now the unit's stdout, not the server's log.
+
+**macOS.** The LaunchDaemon keeps `StandardOutPath`/`StandardErrorPath`. Apple's published launchd source
+(842.92.1, `job_setup_attributes`) switches to the job's user before it opens those paths, so the file is opened
+as `_lesto`, not as root. That source is old and today's launchd is closed, so this is not verified on a current
+macOS; if a test on TKT-199's VM shows root opening it, the plist gets the same change (drop the two keys; the
+server already opens the file whenever stdout is not it).
+
+**Not verified without a Linux VM** (TKT-298): the start under a real systemd, and that a dangling link planted as
+`lesto` is not created at the next restart.
 
 ### 5. The wizard and the credentials contract (what TKT-193, TKT-194 and TKT-196 implement)
 

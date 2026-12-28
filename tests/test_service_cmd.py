@@ -133,9 +133,14 @@ class Print(ServiceCase):
                      "ExecStart=/opt/lesto/bin/lesto serve", "Restart=always", "RestartSec=5",
                      "RestartPreventExitStatus=2", "TimeoutStopSec=30", "ProtectSystem=strict",
                      "ReadWritePaths=/var/lib/lesto /var/log/lesto", "NoNewPrivileges=yes",
-                     "StandardOutput=append:/var/log/lesto/server.log", "WantedBy=multi-user.target"):
+                     "StandardOutput=journal", "StandardError=journal", "WantedBy=multi-user.target"):
             with self.subTest(line=line):
                 self.assertIn("\n" + line + "\n", unit)
+        # TKT-314: systemd (root) opens no file by name; the server opens its own log as the service account
+        self.assertEqual(re.findall(r"(?m)^Standard\w+=.*$", unit), ["StandardOutput=journal", "StandardError=journal"])
+        for word in ("append:", "file:", "truncate:"):
+            self.assertNotIn(word, unit.split("\n", 1)[1].replace("Documentation=file://", ""))
+        self.assertIn("\nEnvironment=LESTO_LOG_FILE=/var/log/lesto/server.log\n", unit)   # what the server opens
         # only the three paths and PYTHONUNBUFFERED: no port, host, database or mirror (they are config.env's)
         env = re.findall(r"(?m)^Environment=(\w+)=", unit)
         self.assertEqual(env, ["LESTO_DATA_DIR", "LESTO_CONFIG_FILE", "LESTO_LOG_FILE", "PYTHONUNBUFFERED"])
@@ -229,6 +234,27 @@ class Install(ServiceCase):
                                              f"systemctl restart {UNIT}"])   # a changed unit is restarted
                 else:
                     self.assertEqual(calls[-1], f"launchctl bootstrap system {backend.path}")
+
+    def test_an_upgrade_replaces_a_unit_that_still_appends_to_the_log_and_reloads_systemd(self):
+        """TKT-314: an install up to 0.6.10 has the marked unit with StandardOutput=append:. `lesto service
+        install`, which install.sh runs on every upgrade, rewrites it, reloads systemd and restarts."""
+        b = self.systemd
+        old = (b.render().replace(f"lesto service {service.VERSION}", "lesto service 0.6.10")
+               .replace("StandardOutput=journal", "StandardOutput=append:/var/log/lesto/server.log")
+               .replace("StandardError=journal", "StandardError=append:/var/log/lesto/server.log"))
+        self.assertEqual(old.count("append:"), 2)
+        b.service_dir.mkdir(parents=True, exist_ok=True)
+        b.path.write_text(old)
+        self.assert_ok(self.run_cmd("install", b), f"replaced {b.path}")
+        self.assertEqual(b.path.read_text(), service.unit_text())
+        self.assertNotIn("append:", b.path.read_text())
+        self.assertEqual(self.recorded(), ["systemctl daemon-reload", f"systemctl enable {UNIT}",
+                                           f"systemctl restart {UNIT}"])
+        # the same version written again by a build that still had append: (a pre-release) is replaced as well
+        b.path.write_text(old.replace("lesto service 0.6.10", f"lesto service {service.VERSION}"))
+        self.assert_ok(self.run_cmd("install", b), f"replaced {b.path}")
+        self.assertNotIn("append:", b.path.read_text())
+        self.assertEqual(self.recorded()[0], "systemctl daemon-reload")
 
     def test_a_failing_tool_is_exit_1_after_the_file_is_written(self):
         stub(self.stubs / "systemctl", f'echo "systemctl $*" >> "{self.calls}"\n'

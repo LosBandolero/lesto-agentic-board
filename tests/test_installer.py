@@ -172,6 +172,10 @@ def main():
     if tf and os.path.exists(tf):
         st = os.stat(tf)
         entry["token_file"] = {{"mode": oct(st.st_mode & 0o777), "size": st.st_size}}
+    try:
+        os.fstat(9); entry["fd9"] = True     # the installer's descriptor on the token file must not reach us
+    except OSError:
+        entry["fd9"] = False
     with open(os.path.join(STATE, "calls.log"), "a") as f:
         f.write(json.dumps(entry) + "\n")
     cmd = argv[0] if argv else ""
@@ -242,6 +246,9 @@ def main():
         rc = scn.get("token_rc", 0)
         if rc:
             print("error: no", file=sys.stderr); return rc
+        swap = scn.get("token_swap")       # [name, target]: the name becomes a link while the token is made
+        if swap:
+            os.unlink(swap[0]); os.symlink(swap[1], swap[0])
         print("created token 1 'admin' (admin) in x. The secret is shown only now:", file=sys.stderr)
         print(scn.get("token_secret", "lt_SECRET_VALUE")); return 0
     return 64
@@ -647,7 +654,218 @@ class FreshInstall(InstallerCase):
     def test_log_file_is_created_for_the_service_account(self):
         self.assertEqual(self.run_install(self.zip(), "--unattended").rc, 0)
         self.assertEqual(self.mode(self.log / "server.log"), 0o640)
-        self.assertTrue(any(f"lesto:lesto {self.root}/var/log/lesto/server.log" in l for l in self.stubs_log() if l.startswith("chown")))
+        self.assertEqual((self.log / "server.log").read_bytes(), b"")
+        # the directory is handed to the service account by name (its parent is root's) ...
+        self.assertTrue(any(l.startswith("chown lesto:lesto") and l.endswith(f"{self.root}/var/log/lesto") for l in self.stubs_log()))
+        # ... but nothing inside it is ever chowned by name (TKT-313): the file's owner is set on its descriptor
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and "server.log" in l], [])
+
+
+class LogFileLinks(InstallerCase):
+    """TKT-313. /var/log/lesto belongs to the service account, so whatever is named server.log in it is not root's
+    to trust: a compromised service could leave a link there and wait for the next install.sh. The installer follows
+    no link: it refuses before it changes anything, naming the path, and the step that creates the file (make_dirs)
+    cannot be made to create, truncate or re-own a link's target even when the link appears after that check.
+
+    Proven here, as an ordinary user on a temp layout: no target is created, truncated or chmod-ed, and root-side
+    `chown` (a stub that records its arguments) is never given the file's name. NOT proven here: the owner the new
+    file gets as root (fchown on the descriptor, to the directory's owner) and anything about a real systemd."""
+
+    SECRET = "root:*:19000:0:99999:7:::\n"
+
+    def setUp(self):
+        super().setUp()
+        self.outside = self.tmp / "outside"
+        self.outside.mkdir()
+        self.link = self.log / "server.log"
+        self.log.mkdir(parents=True, exist_ok=True)
+
+    def plant(self, kind):
+        """A link at server.log; returns its target and a function that asserts the target is as it was."""
+        self.link.unlink(missing_ok=True)
+        if kind == "dangling":
+            target = self.outside / "ld.so.preload"
+            check = lambda: self.assertFalse(os.path.lexists(target), "the link's target was created")
+        elif kind == "file":
+            target = self.outside / "shadow"
+            target.write_text(self.SECRET)
+            os.chmod(target, 0o600)
+            os.utime(target, (1_000_000_000, 1_000_000_000))
+            before = os.stat(target)
+
+            def check():
+                after = os.stat(target)
+                self.assertEqual(target.read_text(), self.SECRET, "the link's target was truncated or rewritten")
+                self.assertEqual((after.st_mode, after.st_ino, after.st_mtime, after.st_size),
+                                 (before.st_mode, before.st_ino, before.st_mtime, before.st_size))
+        else:
+            target = self.outside / "cron.d"
+            target.mkdir()
+            os.chmod(target, 0o700)
+
+            def check():
+                self.assertEqual(list(target.iterdir()), [], "something was created in the link's target")
+                self.assertEqual(self.mode(target), 0o700)
+        self.link.symlink_to(target)
+        return target, check
+
+    def assertUntouched(self, target, check):
+        check()
+        self.assertTrue(self.link.is_symlink(), "the link was replaced: the admin must see it")
+        self.assertEqual(os.readlink(self.link), str(target))
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and ("server.log" in l or str(target) in l)], [])
+
+    def source_run(self, snippet):
+        """Functions of the rewritten install.sh, called directly: the steps behind the early check."""
+        script = self.tmp / "sourced-install.sh"
+        script.write_text(rewrite(INSTALL_SH.read_text(), self.root))
+        py = self.opt / "python" / "bin" / "python3"
+        if not py.exists():
+            py.parent.mkdir(parents=True)
+            py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+            py.chmod(0o755)
+        env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin", FAKE_STATE=self.state, FAKE_UID=0, HOME=self.tmp / "home")
+        return subprocess.run([BASH, "-c", f'source "$1"; HOST_OS=linux; VERSION={NEW}; MODE=fresh; {snippet}', "x", str(script)],
+                              env=env, cwd=self.tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+
+    # --- the whole installer: refused before anything is changed
+    def test_a_fresh_install_refuses_each_kind_of_link_and_changes_nothing(self):
+        for kind in ("dangling", "file", "directory"):
+            with self.subTest(kind=kind):
+                target, check = self.plant(kind)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn(f"refusing: {self.link} is a symbolic link", r.err)
+                self.assertIn(f"rm {self.link}", r.err)
+                self.assertIn("Nothing was changed.", r.err)
+                self.assertNotIn(self.SECRET.strip(), r.text)
+                self.assertUntouched(target, check)
+                self.assertNothingChanged()
+                self.assertFalse(self.unit.exists())
+
+    def test_an_upgrade_refuses_before_it_stops_the_old_service(self):
+        self.preinstall(OLD)
+        target, check = self.plant("dangling")
+        r = self.run_install(self.zip(NEW), "--unattended")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(str(self.link), r.err)
+        self.assertUntouched(target, check)
+        self.assertEqual(self.calls(), [])                       # not stopped, no snapshot, no swap
+        self.assertEqual(self.installed_version(), OLD)
+        self.assertIn(OLD, urlopen_health(self.port))
+
+    def test_a_repair_refuses_too(self):
+        self.preinstall(NEW)
+        target, check = self.plant("file")
+        r = self.run_install(self.zip(NEW), "--unattended")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertUntouched(target, check)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_dry_run_reports_the_link(self):
+        target, check = self.plant("dangling")
+        r = self.run_install(self.zip(), "--dry-run")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(str(self.link), r.err)
+        self.assertUntouched(target, check)
+
+    def test_something_else_than_a_file_at_the_log_path_is_refused(self):
+        self.link.mkdir()
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(f"{self.link} is not a regular file", r.err)
+        self.assertNothingChanged()
+
+    def test_once_the_link_is_removed_the_install_goes_through(self):
+        target, check = self.plant("dangling")
+        self.assertEqual(self.run_install(self.zip(), "--unattended").rc, 2)
+        self.link.unlink()
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertTrue(self.link.is_file() and not self.link.is_symlink())
+        self.assertEqual(self.mode(self.link), 0o640)
+        check()
+
+    def test_an_existing_log_is_left_exactly_as_it_is(self):
+        self.preinstall(OLD)
+        self.link.write_text("yesterday\n")
+        os.chmod(self.link, 0o600)
+        r = self.run_install(self.zip(NEW), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.link.read_text(), "yesterday\n")
+        self.assertEqual(self.mode(self.link), 0o600)
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and "server.log" in l], [])
+
+    # --- the step that creates the file, without the early check in front of it (a link planted after the check)
+    def test_make_dirs_never_follows_a_link(self):
+        for kind in ("dangling", "file", "directory"):
+            with self.subTest(kind=kind):
+                target, check = self.plant(kind)
+                r = self.source_run("make_dirs")
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn(f"refusing: {self.link} is a symbolic link", r.stderr)
+                self.assertUntouched(target, check)
+
+    def test_make_dirs_creates_the_file_whatever_the_umask(self):
+        r = self.source_run("umask 077; make_dirs")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.mode(self.link), 0o640)
+        self.assertFalse(self.link.is_symlink())
+        r = self.source_run("make_dirs")                          # a second run: nothing to do, nothing changed
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and "server.log" in l], [])
+
+    def test_make_dirs_says_why_when_the_file_cannot_be_created(self):
+        self.log.rmdir()
+        self.log.write_text("not a directory\n")
+        r = self.source_run("make_dirs")
+        self.assertEqual(r.returncode, 1)
+        self.log.unlink()
+        self.log.mkdir()
+        os.chmod(self.log, 0o500)
+        self.addCleanup(os.chmod, self.log, 0o700)
+        r = self.source_run("chmod() { :; }; make_dirs")          # chmod would make the directory writable again
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"cannot create {self.link}", r.stderr)
+
+    def test_the_helper_alone(self):
+        """LOGFILE_PY: 0 created or a regular file is there, 3 anything else, and nothing outside the directory."""
+        def helper():
+            return self.source_run('"$OPT/python/bin/python3" -I -c "$LOGFILE_PY" "$LOG_DIR" server.log; echo "rc=$?"')
+        self.assertIn("rc=0", helper().stdout)
+        self.assertEqual(self.mode(self.link), 0o640)
+        self.link.write_text("kept\n")
+        self.assertIn("rc=0", helper().stdout)
+        self.assertEqual(self.link.read_text(), "kept\n")
+        for kind in ("dangling", "file", "directory"):
+            target, check = self.plant(kind)
+            self.assertIn("rc=3", helper().stdout, kind)
+            self.assertUntouched(target, check)
+        self.link.unlink()
+        self.link.mkdir()
+        self.assertIn("rc=3", helper().stdout)
+
+    def test_the_failure_report_prints_no_file_through_a_link(self):
+        target, check = self.plant("file")
+        r = self.source_run("rollback_or_report")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("did not become healthy", r.stderr)
+        self.assertNotIn("last lines", r.stderr)
+        self.assertNotIn(self.SECRET.strip(), r.stdout + r.stderr)
+        check()
+
+    def test_no_root_command_names_a_path_inside_a_service_owned_directory(self):
+        """The shape of both scripts: nothing is redirected to, chowned, chmod-ed, moved, copied, linked or touched
+        by NAME under the data or the log directory (reads and tests are fine; whole-directory removal is rm -rf on
+        the directory itself, which removes links and follows none)."""
+        for f in (INSTALL_SH, UNINSTALL_SH):
+            for n, line in enumerate(f.read_text().splitlines(), 1):
+                if line.lstrip().startswith("#"):
+                    continue
+                line = re.sub(r"\b(warn|say|note|die|echo)\b.*", "", line)   # a message may name any path
+                inside = r'"?\$\{?(LOG_DIR|DATA_DIR)\}?/'
+                if re.search(r">>?\s*" + inside, line) or re.search(r"\b(chown|chmod|mv|cp|ln|touch|install|rm|mkdir|tee)\b[^|;&]*" + inside, line):
+                    self.fail(f"{f.name}:{n}: a root command on a path inside a service-owned directory: {line.strip()}")
 
 
 class Repair(InstallerCase):
@@ -717,6 +935,11 @@ class Upgrade(InstallerCase):
         self.assertEqual((self.data / "lesto.db").read_text(), "the board\n")
         self.assertIn(f"upgraded from {OLD} to {NEW}", r.out)
         self.assertEqual(json.loads(urlopen_health(self.port))["version"], NEW)
+        # TKT-314: the NEW program rewrites the unit (`lesto service install` replaces a marked unit, reloads
+        # systemd and restarts: tests/test_service_cmd.py), so an upgrade is what removes an old unit's append:
+        install = [c for c in calls if c["argv"][:2] == ["service", "install"]]
+        self.assertEqual([c["tree"] for c in install], [NEW])
+        self.assertGreater(calls.index(install[0]), snap[0])
 
     def test_postgresql_gets_a_note_and_no_snapshot(self):
         self.preinstall(OLD, postgres=True)
@@ -762,6 +985,9 @@ class Upgrade(InstallerCase):
         r = self.run_install(self.zip(NEW), "--yes")
         self.assertEqual(r.rc, 1, r.text)
         self.assertIn(f"rolled back to {OLD}", r.err)
+        # TKT-314 (a Linux zip): the old unit, with append:, is back; the journal has what server.log cannot
+        self.assertIn("keep, or add again, the drop-in", r.err)
+        self.assertIn("in the journal: sudo journalctl -u lesto -n 50", r.err)
         self.assertEqual(self.installed_version(), OLD)
         self.assertTrue((self.opt / "old-marker").exists())
         for n in ("lesto.prev", "lesto.failed", "lesto.new"):
@@ -775,6 +1001,8 @@ class Upgrade(InstallerCase):
         r = self.run_install(self.zip(NEW), "--yes")
         self.assertEqual(r.rc, 1, r.text)
         self.assertIn("NOT rolled back", r.err)
+        self.assertIn("server.log and 'sudo journalctl -u lesto -n 50'", r.err)   # TKT-314: both places to look
+        self.assertNotIn("drop-in", r.err)   # the new unit stays: nothing to re-apply
         self.assertIn("Snapshots", r.err)
         self.assertEqual(self.installed_version(), NEW)
         self.assertTrue((self.root / "opt" / "lesto.prev").exists())       # the old program is kept for the operator
@@ -986,9 +1214,12 @@ class AdminToken(InstallerCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0]["argv"], ["token", "create", "admin", "--scope", "admin", "--local"])
         self.assertEqual(calls[0]["token_file"], {"mode": "0o600", "size": 0})     # existed, 0600 and empty, at that moment
+        self.assertFalse(calls[0]["fd9"], "the token command inherited the installer's open token file")
         self.assertEqual(self.token_file.read_text(), self.SECRET + "\n")
         self.assertEqual(self.mode(self.token_file), 0o600)
-        self.assertTrue(any("root:root" in l and str(self.token_file) in l for l in self.stubs_log()))
+        # the one chown of the token file is `chown -h`: it changes a link itself, never what a link points at
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and str(self.token_file) in l],
+                         [f"chown -h root:root {self.token_file}"])
         self.assertNotIn(self.SECRET, r.text)                                      # an installer log holds no secret
         self.assertIn(str(self.token_file), r.out)
         # the token step comes after the service is up
@@ -1041,6 +1272,103 @@ class AdminToken(InstallerCase):
         self.assertEqual(self.token_file.read_text(), "old\n")
         self.assertEqual(self.token_calls(), [])
         self.assertIn("was not overwritten", r.out)
+
+    def test_a_token_file_that_is_a_link_is_never_written_through(self):
+        """TKT-313: `[ -e ]` is false for a link that leads nowhere, and a plain redirect would create its target."""
+        self.token_file.parent.mkdir(parents=True)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        self.token_file.symlink_to(outside / "authorized_keys")
+        self.scenario(bind="all")
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn(f"{self.token_file} is a symbolic link that leads nowhere", r.err)
+        self.assertIn("The install itself is done", r.err)
+        self.assertFalse(os.path.lexists(outside / "authorized_keys"))
+        self.assertEqual(self.token_calls(), [])                  # no secret was made that had nowhere to go
+        self.assertNotIn(self.SECRET, r.text)
+        self.assertTrue(self.token_file.is_symlink())
+
+    def test_a_token_file_link_to_an_existing_file_is_not_overwritten(self):
+        self.token_file.parent.mkdir(parents=True)
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "other").write_text("someone else's\n")
+        self.token_file.symlink_to(outside / "other")
+        self.scenario(bind="all")
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("was not overwritten", r.out)
+        self.assertEqual((outside / "other").read_text(), "someone else's\n")
+        self.assertEqual(self.token_calls(), [])
+
+    def test_the_token_file_is_created_exclusively_and_written_through_its_descriptor(self):
+        """The file is opened once, with noclobber (O_EXCL), and the secret goes to that descriptor: a name swapped
+        for a link after the checks gets nothing. Here the swap happens while the token is being made."""
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (outside / "victim").write_text("victim\n")
+        self.scenario(bind="all", token_swap=[str(self.token_file), str(outside / "victim")])
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual((outside / "victim").read_text(), "victim\n")
+        self.assertTrue(self.token_file.is_symlink())            # the swapped-in link; the secret is not behind it
+        text = INSTALL_SH.read_text()
+        self.assertIn('} 9> "$tf"', text)
+        self.assertNotRegex(text, r'(?m)^[^#\n]*[^9&]>\s*"\$tf"')   # no other redirect to the name
+
+    def test_something_that_appears_at_the_token_path_after_the_checks_is_left_alone(self):
+        """The exclusive create (noclobber) is what holds when the name is taken between the -e/-L checks and the
+        open. `mkdir -p` of the token file's directory runs in exactly that window, so a `mkdir` stub plants the
+        file or link there. Each time: nothing is written, truncated or created through it, no token is made, and
+        the installer says it cannot create the file."""
+        real_mkdir = shutil.which("mkdir", path="/bin:/usr/bin")
+        tokdir = self.tmp / "elsewhere"
+        tok = tokdir / "tok"
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        (self.stubs / "mkdir").write_text(
+            f'#!/bin/sh\n{real_mkdir} "$@" || exit $?\n'
+            f'if [ "$#" = 2 ] && [ "$1" = -p ] && [ "$2" = "{tokdir}" ] && [ -f "$FAKE_STATE/plant.sh" ]; then\n'
+            '    . "$FAKE_STATE/plant.sh"; echo planted >> "$FAKE_STATE/planted"\nfi\n')
+        (self.stubs / "mkdir").chmod(0o755)
+        (self.tmp / "ans.env").write_text(f"LESTO_SETUP_BIND=all\nLESTO_SETUP_TOKEN_FILE={tok}\n")
+        victim, nowhere, somedir = outside / "victim", outside / "nowhere", outside / "dir"
+        plants = {
+            "a file": f'printf "mine\\n" > "{tok}"',
+            "a link to a file": f'ln -s "{victim}" "{tok}"',
+            "a link to nowhere": f'ln -s "{nowhere}" "{tok}"',
+            "a link to a directory": f'ln -s "{somedir}" "{tok}"',
+        }
+        for kind, plant in plants.items():
+            with self.subTest(kind=kind):
+                shutil.rmtree(tokdir, ignore_errors=True)
+                shutil.rmtree(self.root / "opt", ignore_errors=True)
+                (self.root / "opt").mkdir()
+                for n in ("calls.log", "stubs.log", "planted"):
+                    (self.state / n).unlink(missing_ok=True)
+                self.kill_servers()
+                victim.write_text("victim\n")
+                shutil.rmtree(somedir, ignore_errors=True)
+                somedir.mkdir()
+                (self.state / "plant.sh").write_text(plant + "\n")
+                self.scenario(bind="all")
+                r = self.run_install(self.zip(), "--unattended", "--answers-file", str(self.tmp / "ans.env"))
+                self.assertEqual((self.state / "planted").read_text(), "planted\n", "the stub did not plant: " + r.text)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assertIn(f"install.sh: cannot create {tok}", r.err)
+                self.assertEqual(self.token_calls(), [])                 # no secret without a file of our own
+                self.assertNotIn(self.SECRET, r.text)
+                self.assertTrue(os.path.lexists(tok), "what was planted is not ours to remove")
+                if kind == "a file":
+                    self.assertFalse(tok.is_symlink())
+                    self.assertEqual(tok.read_text(), "mine\n")
+                else:
+                    self.assertTrue(tok.is_symlink())
+                self.assertEqual(victim.read_text(), "victim\n")
+                self.assertFalse(os.path.lexists(nowhere))
+                self.assertEqual(list(somedir.iterdir()), [])
+                self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and str(tok) in l], [])
 
     def test_postgresql_not_reachable_still_succeeds_and_prints_the_command(self):
         self.scenario(bind="all", postgres=True, reachable=False, broken=[NEW])

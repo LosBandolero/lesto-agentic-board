@@ -90,8 +90,8 @@ Restart=always
 RestartSec=5
 RestartPreventExitStatus=2
 TimeoutStopSec=30
-StandardOutput=append:/var/log/lesto/server.log
-StandardError=append:/var/log/lesto/server.log
+StandardOutput=journal
+StandardError=journal
 # Hardening. Writes go only to the data and log dirs (fsync'd SQLite, snapshots, the lock, log rotation).
 NoNewPrivileges=yes
 ProtectSystem=strict

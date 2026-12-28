@@ -37,6 +37,7 @@ vars win). Every LESTO_* name also accepts its pre-rename BATON_* and TICKETING_
   (see README for the rest)
 """
 import dataclasses
+import errno
 import functools
 import hashlib
 import io
@@ -47,6 +48,7 @@ import re
 import shutil
 import socket
 import sqlite3
+import stat
 import sys
 import threading
 import time
@@ -571,21 +573,68 @@ def now():
 # launchd points stdout/stderr at LOG_FILE and owns that file, so the server rotates it
 # itself: rename the file, then dup2 a fresh one onto fds 1 and 2 (TKT-10). Only done
 # when stdout really is LOG_FILE (not a terminal, a pipe or a test's own log).
+# Under systemd the unit sends stdout/stderr to the journal and the server opens LOG_FILE itself
+# (open_own_log, TKT-314), so no root process ever opens a name in the service account's log folder.
 LOG_FILE = Path(env("LOG_FILE", DATA_DIR / "logs" / "server.log")).expanduser()
 LOG_MAX_BYTES = int(env("LOG_MAX_BYTES", str(5 * 1024 * 1024)))
 LOG_KEEP = int(env("LOG_KEEP", "5"))  # rotated files server.log.1 .. server.log.N
 _log_lock = threading.Lock()
 
 
-def rotate_log_if_needed():
+def open_log_file():
+    """LOG_FILE opened for appending, as whoever runs the server, never through a symbolic link (O_NOFOLLOW) and
+    only when it is a regular file (TKT-314). O_NONBLOCK so that a FIFO planted at the name fails instead of
+    hanging the start; it means nothing on a regular file. Mode 0640 less the umask (0600 under the unit's 0077).
+    Raises OSError."""
+    safe = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)  # neither exists on Windows
+    fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND | safe, 0o640)
     try:
-        out = os.fstat(1)
-        if out.st_size < LOG_MAX_BYTES:
-            return False
-        f = os.stat(LOG_FILE)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "not a regular file", str(LOG_FILE))
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def stdout_is_log_file():
+    try:
+        out, f = os.fstat(1), os.stat(LOG_FILE)
     except OSError:
         return False
-    if (f.st_dev, f.st_ino) != (out.st_dev, out.st_ino):
+    return (f.st_dev, f.st_ino) == (out.st_dev, out.st_ino)
+
+
+def open_own_log():
+    """Service mode (TKT-314): LESTO_LOG_FILE is set and stdout is not that file (systemd's journal, a pipe), so
+    the server opens the file itself and puts it on fds 1 and 2. A no-op when the setting is absent, and when
+    stdout already is the file (launchd's StandardOutPath, a checkout's service). If the file cannot be opened (a
+    link at its name, a file left by root, a missing folder) one line says so on stderr and logging stays where it
+    was: a log is never a reason not to start. Returns True when it redirected."""
+    if env("LOG_FILE") is None or stdout_is_log_file():
+        return False
+    try:
+        fd = open_log_file()
+    except OSError as e:
+        print(f"[{now()}] cannot open the log file {LOG_FILE} ({e.strerror or e}); it is not followed if it is a "
+              f"link and never replaced. Logging stays here (under systemd: journalctl -u lesto). Look at what is "
+              f"at that name, remove it, and restart.", file=sys.stderr, flush=True)
+        return False
+    print(f"[{now()}] {NAME} logs to {LOG_FILE} from here on", file=sys.stderr, flush=True)
+    sys.stdout.flush()
+    os.dup2(fd, 1)
+    os.dup2(fd, 2)
+    os.close(fd)
+    return True
+
+
+def rotate_log_if_needed():
+    try:
+        if os.fstat(1).st_size < LOG_MAX_BYTES:
+            return False
+    except OSError:
+        return False
+    if not stdout_is_log_file():
         return False
     sys.stdout.flush()
     sys.stderr.flush()
@@ -594,7 +643,7 @@ def rotate_log_if_needed():
         if older.exists():
             os.replace(older, f"{LOG_FILE}.{i + 1}")
     os.replace(LOG_FILE, f"{LOG_FILE}.1")
-    fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    fd = open_log_file()  # a link planted at the name meanwhile is not followed: OSError, logging stays on .1
     os.dup2(fd, 1)
     os.dup2(fd, 2)
     os.close(fd)
@@ -3331,6 +3380,9 @@ def instance_lock_hint():
 def main():
     """The startup order of ADR-0010 §4 (extends ADR-0003): config checks, bind, instance lock, integrity check
     and auto-restore, schema (adopt, compare, pre-flight, pre-migrate snapshot, upgrade), then serve."""
+    # 0. Service mode: the server's own log file (TKT-314). Before every other step, so each line of this start,
+    # refusals included, is in server.log as before; it opens nothing but the log, and the order below is unchanged.
+    open_own_log()
     # 1. Configuration checks, before the bind.
     if EXPOSED and not ALLOW_REMOTE:  # TKT-57: never publish an unauthenticated board by accident
         log(EXPOSED_REFUSAL)

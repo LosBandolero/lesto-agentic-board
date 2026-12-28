@@ -178,6 +178,36 @@ except OSError:
 sys.exit(0)
 '
 
+# The log file is the one thing install.sh creates INSIDE a directory the service account owns, so it is made
+# without ever following a link (TKT-313): O_CREAT|O_EXCL|O_NOFOLLOW relative to the opened directory, then mode and
+# owner set on the open descriptor (never by name), the owner being the directory's own. Exit 0: created, or a
+# regular file was already there (left as it is); 3: something else has that name (a link, a directory, ...);
+# 1: an error, printed.
+LOGFILE_PY='
+import os, stat, sys
+directory, name = sys.argv[1], sys.argv[2]
+try:
+    dfd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=dfd)
+    except FileExistsError:
+        sys.exit(0 if stat.S_ISREG(os.lstat(name, dir_fd=dfd).st_mode) else 3)
+    try:
+        owner = os.fstat(dfd)
+        os.fchmod(fd, 0o640)
+        os.fchown(fd, owner.st_uid, owner.st_gid)
+    except OSError:
+        mine, now = os.fstat(fd), os.lstat(name, dir_fd=dfd)
+        if (mine.st_dev, mine.st_ino) == (now.st_dev, now.st_ino):
+            os.unlink(name, dir_fd=dfd)
+        raise
+    finally:
+        os.close(fd)
+except OSError as e:
+    print(e, file=sys.stderr)
+    sys.exit(1)
+'
+
 # health_probe: sets H_OK H_REACH H_REV H_VER; returns 1 when nothing answered 200 with JSON
 H_OK=none H_REACH=none H_REV=none H_VER=none
 health_probe() {
@@ -516,13 +546,22 @@ run_wizard() {
 }
 
 # ---- failure of the new version to become healthy (step 12)
+# Under systemd the journal has what the server could not put in server.log: a start that failed before the server
+# opened the file, or a file it could not open (TKT-314).
+journal_hint() {
+    if [ "$HOST_OS" = linux ]; then echo " and 'sudo journalctl -u lesto -n 50'"; fi
+}
 rollback_or_report() {
     local rev_after
     warn ""
     warn "Lesto $VERSION did not become healthy within ${HEALTH_WAIT}s ($(health_url))."
-    if [ -r "$LOG_DIR/server.log" ]; then
+    # never through a link: the directory belongs to the service account, and root would print any file (TKT-313)
+    if [ ! -L "$LOG_DIR/server.log" ] && [ -f "$LOG_DIR/server.log" ] && [ -r "$LOG_DIR/server.log" ]; then
         warn "last lines of $LOG_DIR/server.log:"
         tail -n 15 "$LOG_DIR/server.log" 2>/dev/null | sed 's/^/    /' >&2
+    fi
+    if [ "$HOST_OS" = linux ]; then
+        warn "What happened before the server opened that file is in the journal: sudo journalctl -u lesto -n 50"
     fi
     if [ "$MODE" != upgrade ] || [ ! -d "$OPT_PREV" ]; then
         warn "Nothing was rolled back (this was not an upgrade). Look at the log above, then: sudo lesto service restart"
@@ -539,7 +578,10 @@ rollback_or_report() {
             if wait_healthy_old "$INSTALLED"; then
                 warn "rolled back to $INSTALLED, which is running again. The failed $VERSION is gone; your data was not touched."
             else
-                warn "rolled back to $INSTALLED, but it is not answering either: see $LOG_DIR/server.log and 'sudo lesto service status'."
+                warn "rolled back to $INSTALLED, but it is not answering either: see $LOG_DIR/server.log$(journal_hint) and 'sudo lesto service status'."
+            fi
+            if [ "$HOST_OS" = linux ]; then
+                warn "Security (TKT-314): the service file of $INSTALLED is back too. If $INSTALLED is 0.6.10 or older, systemd again opens server.log as root: keep, or add again, the drop-in that sends its output to the journal (docs/operating.md, section 3) until the upgrade succeeds."
             fi
         else
             warn "the rollback itself failed; the trees are at $OPT, $OPT_PREV and $OPT_FAILED: look at them before doing anything else."
@@ -548,7 +590,7 @@ rollback_or_report() {
         warn "A migration ran or the schema revision is unknown (before: '${REV_BEFORE:-unknown}', now: '${rev_after:-unknown}'): the old program cannot serve the new schema, so it was NOT rolled back."
         warn "The new tree is left at $OPT with the service stopped; the previous program is at $OPT_PREV."
         warn "Snapshots (taken before the stop and before the migration) are in $DATA_DIR/backups: sudo lesto restore lists them."
-        warn "See the log: $LOG_DIR/server.log"
+        warn "See the log: $LOG_DIR/server.log$(journal_hint)"
     fi
     return 1
 }
@@ -575,17 +617,34 @@ step_token() {
             note "$tf already exists and was not overwritten. For another token: $TOKEN_PENDING_CMD"
             return 0
         fi
+        if [ -L "$tf" ]; then   # a link that leads nowhere: -e is false, and a plain redirect would create its target
+            warn "install.sh: $tf is a symbolic link that leads nowhere; no token was written through it. The install itself is done. Remove the link, then: $TOKEN_PENDING_CMD"
+            return 1
+        fi
         mkdir -p "$(dirname "$tf")" || { warn "install.sh: cannot create $(dirname "$tf")"; return 1; }
-        # created 0600 root:root BEFORE the secret exists, so the token is never readable by anyone else
-        ( umask 077; : > "$tf" ) || { warn "install.sh: cannot create $tf"; return 1; }
-        chmod 0600 "$tf" && chown root:"$(root_group)" "$tf" || { rm -f "$tf"; warn "install.sh: cannot secure $tf"; return 1; }
-        secret=$("$OPT/bin/lesto" token create admin --scope admin --local); rc=$?
+        # Created 0600 by root BEFORE the secret exists, so the token is never readable by anyone else; created
+        # with noclobber (O_EXCL: a new file, never through a link, never over a file), and the secret goes to the
+        # descriptor opened here, never to the name again (TKT-313). No chmod: it would follow a link.
+        local made=0 old_umask
+        rc=0
+        old_umask=$(umask); umask 077; set -C
+        {
+            set +C; umask "$old_umask"; made=1
+            chown -h root:"$(root_group)" "$tf" || rc=98
+            if [ "$rc" != 98 ]; then
+                # 9>&-: the command ends up running as the service account and must not inherit root's file
+                secret=$("$OPT/bin/lesto" token create admin --scope admin --local 9>&-); rc=$?
+                if [ "$rc" = 0 ] && [ -n "$secret" ]; then printf '%s\n' "$secret" >&9; fi
+            fi
+        } 9> "$tf"
+        set +C; umask "$old_umask"
+        if [ "$made" != 1 ]; then warn "install.sh: cannot create $tf"; return 1; fi
+        if [ "$rc" = 98 ]; then rm -f "$tf"; warn "install.sh: cannot secure $tf"; return 1; fi
         if [ "$rc" != 0 ] || [ -z "$secret" ]; then
             rm -f "$tf"
             warn "install.sh: the admin token could not be created (exit $rc). The install itself is done. Create it with: $TOKEN_PENDING_CMD"
             return 1
         fi
-        printf '%s\n' "$secret" > "$tf"
         say "the first admin token (scope admin) was written to $tf (mode 0600, root only). Use it as LESTO_TOKEN."
     else
         secret=$("$OPT/bin/lesto" token create admin --scope admin --local); rc=$?
@@ -607,11 +666,32 @@ make_dirs() {
     mkdir -p "$CONF_DIR" "$DATA_DIR" "$LOG_DIR" || return 1
     chmod 0755 "$CONF_DIR" && chown root:"$(root_group)" "$CONF_DIR" || return 1
     chmod 0750 "$DATA_DIR" "$LOG_DIR" && chown "$SERVICE_USER:$grp" "$DATA_DIR" "$LOG_DIR" || return 1
-    # systemd's StandardOutput=append: opens the log before the service starts: give the file to the service
-    # account up front so the server's own rotation (rename and re-create) finds what it expects
-    if [ ! -e "$LOG_DIR/server.log" ]; then
-        ( umask 027; : > "$LOG_DIR/server.log" ) && chown "$SERVICE_USER:$grp" "$LOG_DIR/server.log" || return 1
-    fi
+    # The server opens its own log as the service account (TKT-314), and launchd opens it as that account too, so
+    # nothing needs this file to exist. It is still made here, for the service account, and a link at its name is
+    # still refused: cheap, and a link there is evidence the admin should see. From here on $LOG_DIR belongs to
+    # the service account, so root follows no link in it (LOGFILE_PY above, TKT-313).
+    local out rc
+    out=$("$OPT/python/bin/python3" -I -c "$LOGFILE_PY" "$LOG_DIR" server.log 2>&1); rc=$?
+    case $rc in
+        0) return 0 ;;
+        3) warn "install.sh: refusing: $(log_file_refusal)" ;;
+        *) warn "install.sh: cannot create $LOG_DIR/server.log: $out" ;;
+    esac
+    return 1
+}
+# The log file must be a regular file or absent. A link there is refused, not replaced: only the service account
+# (or root) can have put it in $LOG_DIR, Lesto never does, and removing it quietly would hide that from the admin.
+log_file_is_wrong() {
+    [ -L "$LOG_DIR/server.log" ] && return 0
+    [ -e "$LOG_DIR/server.log" ] && [ ! -f "$LOG_DIR/server.log" ]
+}
+log_file_refusal() {
+    local what="is not a regular file"
+    [ -L "$LOG_DIR/server.log" ] && what="is a symbolic link"
+    echo "$LOG_DIR/server.log $what. The installer creates this file and the service writes to it, and neither may do so through a link: only the service account '$SERVICE_USER' or root can have put it there, and Lesto never does. Look at it (ls -l $LOG_DIR/server.log), find out how it got there, remove it (rm $LOG_DIR/server.log), then run install.sh again."
+}
+guard_log_file() {   # before anything is changed; make_dirs checks again when it creates the file
+    if log_file_is_wrong; then die 2 "install.sh: refusing: $(log_file_refusal) Nothing was changed."; fi
 }
 service_group() { echo "$SERVICE_USER"; }
 link_command() {
@@ -713,6 +793,7 @@ main() {
     preflight_common
     dispatch preflight
     dispatch guards
+    guard_log_file
     classify
     [ "$NOT_ROOT" = 1 ] && note "not root: a real run would refuse. This is only the plan."
     print_plan
@@ -758,7 +839,7 @@ main() {
 
     # -- step 7: account, directories, command
     dispatch account || die 1 "install.sh: could not create the account '$SERVICE_USER'. The program is installed at $OPT; fix the cause and run install.sh again (it resumes here)."
-    make_dirs || die 1 "install.sh: could not create the directories ($CONF_DIR, $DATA_DIR, $LOG_DIR). Run install.sh again once fixed."
+    make_dirs || die 1 "install.sh: could not create the directories ($CONF_DIR, $DATA_DIR, $LOG_DIR) and the log file. The program is installed at $OPT and no service was started. Run install.sh again once fixed."
     link_command || die 1 "install.sh: could not link $BIN_LINK. Run install.sh again once fixed."
 
     # -- step 8: the wizard (fresh install, --reconfigure, or a first install that never got its config)
