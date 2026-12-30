@@ -1,0 +1,120 @@
+{
+ "comments": "<label class=\"sec\">Thread <span class=\"count\">· 7 · newest first</span></label>\n    <textarea name=\"comment\" rows=\"3\" placeholder=\"Add a comment…\" class=\"composer\"></textarea>\n    <div class=\"comment\"><span class=\"cm-face\"><svg class=\"face\" width=\"34\" height=\"34\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"alice via bob\" data-face=\"alice via bob\"><title>alice via bob</title><use href=\"#fc0\"/></svg></span><div><div class=\"who\"><b title=\"alice via bob\">alice via bob</b><em>T</em></div><div class=\"body md\"><p>text 6</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><span class=\"face-empty\"></span></span><div><div class=\"who\"><b title=\"\">anonymous</b><em>T</em></div><div class=\"body md\"><p>text 5</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><svg class=\"face\" width=\"34\" height=\"34\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"old-bot\" data-face=\"old-bot\"><title>old-bot</title><use href=\"#fc1\"/></svg></span><div><div class=\"who\"><b title=\"old-bot\">old-bot</b><em>T</em></div><div class=\"body md\"><p>text 4</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><svg class=\"face\" width=\"34\" height=\"34\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"local\" data-face=\"local\"><title>local</title><use href=\"#fc2\"/></svg></span><div><div class=\"who\"><b title=\"local\">local</b><em>T</em></div><div class=\"body md\"><p>text 3</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><span class=\"face-empty\"></span></span><div><div class=\"who\"><b title=\"web\">web</b><em>T</em></div><div class=\"body md\"><p>text 2</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><svg class=\"face\" width=\"34\" height=\"34\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"Maya (qa-engineer) · QA manual\" data-face=\"qa-engineer\"><title>Maya (qa-engineer) · QA manual</title><use href=\"#fc3\"/></svg></span><div><div class=\"who\"><b title=\"qa-engineer\">Maya</b><span>qa-engineer</span><em>T</em></div><div class=\"body md\"><p><strong>Maya</strong> says hi</p></div></div></div><div class=\"comment\"><span class=\"cm-face\"><svg class=\"face\" width=\"34\" height=\"34\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"Jennifer (senior-developer-a) · Developer\" data-face=\"senior-developer-a\"><title>Jennifer (senior-developer-a) · Developer</title><use href=\"#fc4\"/></svg></span><div><div class=\"who\"><b title=\"senior-developer-a\">Jennifer</b><span>Dev A</span><em>T</em></div><div class=\"body md\"><p>text 0</p></div></div></div>\n    <details class=\"history\"><summary>History · 7 changes · last N ago: alice via bob: Backlog → <b>In Review</b></summary>\n      <div class=\"hist\">T · alice via bob: Backlog → <b>In Review</b></div><div class=\"hist\">T · someone: Backlog → <b>In Review</b></div><div class=\"hist\">T · old-bot: Backlog → <b>In Review</b></div><div class=\"hist\">T · local: Backlog → <b>In Review</b></div><div class=\"hist\">T · web: Backlog → <b>In Review</b></div><div class=\"hist\">T · claude: Backlog → <b>In Review</b></div><div class=\"hist\">T · Jennifer: Backlog → <b>In Review</b></div></details>",
+ "history": [
+  "Jennifer: Backlog → <b>Done</b>",
+  "claude: Backlog → <b>Done</b>",
+  "web: Backlog → <b>Done</b>",
+  "local: Backlog → <b>Done</b>",
+  "old-bot: Backlog → <b>Done</b>",
+  "someone: Backlog → <b>Done</b>",
+  "alice via bob: Backlog → <b>Done</b>"
+ ],
+ "names": [
+  "senior-developer-a",
+  "claude",
+  "web",
+  "local",
+  "old-bot",
+  "",
+  "alice via bob"
+ ],
+ "entries": [
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c0",
+   "senior-developer-a",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c1",
+   "claude",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c2",
+   "web",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c3",
+   "local",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c4",
+   "old-bot",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c5",
+   "",
+   "2026-11-12T10:00:00Z"
+  ],
+  [
+   "DEMO-4",
+   "Then",
+   "bug",
+   "comment",
+   null,
+   "c6",
+   "alice via bob",
+   "2026-11-12T10:00:00Z"
+  ]
+ ],
+ "own": [
+  false,
+  false,
+  true,
+  false,
+  false,
+  false,
+  false
+ ],
+ "who": [
+  "<svg class=\"face\" width=\"20\" height=\"20\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"Jennifer (senior-developer-a) · Developer\" data-face=\"senior-developer-a\"><title>Jennifer (senior-developer-a) · Developer</title><use href=\"#fc5\"/></svg><span title=\"senior-developer-a\">Jennifer</span>",
+  "<svg class=\"face\" width=\"20\" height=\"20\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"claude · AI agent\" data-face=\"claude\"><title>claude · AI agent</title><use href=\"#fc6\"/></svg><span title=\"claude\">claude</span>",
+  "<span title=\"web\">web</span>",
+  "<svg class=\"face\" width=\"20\" height=\"20\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"local\" data-face=\"local\"><title>local</title><use href=\"#fc7\"/></svg><span title=\"local\">local</span>",
+  "<svg class=\"face\" width=\"20\" height=\"20\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"old-bot\" data-face=\"old-bot\"><title>old-bot</title><use href=\"#fc8\"/></svg><span title=\"old-bot\">old-bot</span>",
+  "<span title=\"\">someone</span>",
+  "<svg class=\"face\" width=\"20\" height=\"20\" viewBox=\"0 0 40 40\" role=\"img\" aria-label=\"alice via bob\" data-face=\"alice via bob\"><title>alice via bob</title><use href=\"#fc9\"/></svg><span title=\"alice via bob\">alice via bob</span>"
+ ],
+ "created": [
+  "senior-developer-a",
+  "claude",
+  "web",
+  "local",
+  "old-bot",
+  "",
+  "alice via bob"
+ ]
+}

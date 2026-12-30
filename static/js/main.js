@@ -13,6 +13,7 @@ import { closePicker } from './filters.js';
 import { projectDialog, workflowsDialog } from './workflows.js';
 import { loadBoard, loadProjects, openProject, renderBoard, renderEmpty } from './board.js';
 import { closeHelpMenu, refreshGuideDialog, wireHelpMenu } from './onboarding.js';
+import { allTokensDialog, myTokensDialog, resumeAccountDraft, usersDialog } from './accounts.js';
 
 $('#newProjectBtn').onclick = () => { drawer(false); projectDialog(); };
 $('#workflowsBtn').onclick = () => { drawer(false); workflowsDialog(); };
@@ -20,7 +21,9 @@ $('#workflowsBtn').onclick = () => { drawer(false); workflowsDialog(); };
 $('#archivedBtn').onclick = () => { prefSet(KEYS.showArchived(), showArchivedSetting() ? '0' : '1'); loadProjects(); };
 $('#scrim').onclick = () => drawer(false);
 wireHelpMenu();  // Help: Connect an agent (the first-run guide) and Feedback (TKT-72)
-wireUserMenu();  // the signed-in user: Change password, Sign out (TKT-245); hidden without accounts
+// The signed-in user: Change password, Sign out (TKT-245), own tokens, and for admins users and all tokens
+// (TKT-246). Hidden without accounts.
+wireUserMenu({ umTokens: () => myTokensDialog(), umUsers: () => usersDialog(), umAllTokens: () => allTokensDialog() });
 // Backdrop click closes; typed text is kept or confirmed (TKT-166). The update note shows inside it (TKT-167).
 const dialog = wireDialog($('#dlg'), { ask: message => confirm(message), note: $('#updateNote'), home: $('#mainwrap'), anchor: $('#main') });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') { if (closeHelpMenu(true) || closeUserMenu(true)) return; drawer(false); if (!$('#picker').hidden) return closePicker(); if (!$('#dlg').open) closeFeed(); } });
@@ -73,6 +76,7 @@ async function refreshSession() {
   state.current = location.hash.slice(1) || state.projects.find(p => !p.archived)?.key || null;  // never an archived one by default
   if (state.current) openProject(state.current); else renderEmpty();
   loadHealth();
+  resumeAccountDraft();  // a users or tokens form that a 401 interrupted comes back with its text (TKT-246)
   setInterval(() => { if (!document.hidden) { loadHealth(); if (signedIn()) refreshSession(); } }, 30000);
   // live refresh so changes made by agents/CLI show up
   setInterval(() => {

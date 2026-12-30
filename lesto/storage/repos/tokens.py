@@ -11,7 +11,7 @@ The UPDATE only ever moves a value forwards.
 import threading
 import time
 
-from sqlalchemy import bindparam, insert, or_, select, update
+from sqlalchemy import bindparam, delete, insert, or_, select, update
 
 from ..schema import TIMESTAMP_FORMAT, name_key, tokens, to_utc_second, users
 from ._base import Repo, read_columns, utc_text
@@ -42,6 +42,25 @@ class TokensRepo(Repo):
         return self.rows(select(*read_columns(tokens, PUBLIC), tokens.c.user_id).where(tokens.c.user_id == user_id)
                          .order_by(tokens.c.id))
 
+    def prune_dead(self, user_id, at, keep):
+        """Delete this user's dead tokens (revoked, or expired at `at`) except the newest `keep` of them by id;
+        returns how many went (TKT-326). Run in the write transaction that creates a token, so a user's rows stay
+        bounded by the live cap plus `keep`. A service token (user_id None) is never deleted.
+
+        Two statements on the user_id index, no id list: the id of the (keep+1)th newest dead row, then a DELETE
+        of the dead rows up to it. The first stops after keep+1 dead rows; the second visits the rows it deletes
+        and the user's live ones that are older. With keep >= 1 a deleted row always has a newer one, so the
+        table's highest id is never freed (SQLite would give it out again) and the id in an old event stays that
+        token's alone."""
+        if user_id is None:
+            return 0
+        dead = (tokens.c.user_id == user_id,
+                or_(tokens.c.revoked_at.is_not(None), tokens.c.expires_at <= to_utc_second(at)))
+        cutoff = self.scalar(select(tokens.c.id).where(*dead).order_by(tokens.c.id.desc()).limit(1).offset(keep))
+        if cutoff is None:
+            return 0
+        return self.conn.execute(delete(tokens).where(*dead, tokens.c.id <= cutoff)).rowcount
+
     def service_principal_exists(self, principal_key):
         """True if a service token (no user) has this principal, compared with name_key() on both sides: the
         username check of ADR-0017's amendment. Run inside the same write transaction as the user insert."""
@@ -54,7 +73,9 @@ class TokensRepo(Repo):
         return self.row(select(*read_columns(tokens, PUBLIC)).where(tokens.c.secret_hash == secret_hash))
 
     def list(self):
-        return self.rows(select(*read_columns(tokens, PUBLIC)).order_by(tokens.c.id))
+        """Every token by id: the public columns plus user_id (None = a service token), which callers keep out of
+        what they return (TKT-320)."""
+        return self.rows(select(*read_columns(tokens, PUBLIC), tokens.c.user_id).order_by(tokens.c.id))
 
     def revoke(self, token_id, at):
         """True if the token existed and was live."""

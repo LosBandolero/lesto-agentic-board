@@ -15,20 +15,31 @@ vars win). Every LESTO_* name also accepts its pre-rename BATON_* and TICKETING_
               or LESTO_DB_PASSWORD its password (lesto/storage/dbconfig.py; TKT-120)
   LESTO_CONFIG_FILE  the settings file (default <data dir>/config.env); environment only, a packaged install sets it
               to /etc/lesto/config.env (ADR-0013 §3; TKT-196). `lesto db`, `restore`, `snapshot` and `token --local` follow it
+              When it is set and the file is not there, accounts are required (as LESTO_AUTH=accounts) unless
+              LESTO_AUTH is set in the environment (TKT-340)
   LESTO_DATA_DIR  config.env, logs, snapshots and exports, and the default DB (default: the folder of LESTO_DB,
               else ./data in a checkout, else for a pip/pipx install the platform data dir, e.g.
               ~/Library/Application Support/lesto or ~/.local/share/lesto; TKT-62)
+  LESTO_UMASK  the umask for what the server creates, octal (default 077: the data dir 0700, the database and
+              snapshots 0600; TKT-329). Existing folders and files are never chmod'ed
   LESTO_MIRROR_DIR  optional off-machine copy of snapshots: any folder (an external disk, a NAS mount, a synced folder)
-  LESTO_ALLOWED_HOSTS  extra Host names the board answers to (default *.ts.net; TKT-51)
+  LESTO_ALLOWED_HOSTS  extra Host names the board answers to (default *.ts.net, or nothing when LESTO_PUBLIC_URL
+                has a public host; TKT-51). The host of LESTO_PUBLIC_URL is always answered (TKT-296)
   LESTO_ALLOW_REMOTE  1 to allow a LESTO_HOST that is not loopback (TKT-57)
   LESTO_REQUIRE_TOKEN  1 to require API tokens on a loopback bind too (always required off-loopback; TKT-84)
   LESTO_AUTH  none | accounts (TKT-243, ADR-0017 §6). Unset: none on a loopback bind while no user exists, accounts
               from the first user on. accounts is forced off-loopback; LESTO_REQUIRE_TOKEN=1 is an alias for it
   LESTO_SESSION_IDLE_DAYS (14), LESTO_SESSION_MAX_DAYS (90)  a login session's idle timeout and absolute lifetime
+  LESTO_MAX_TOKENS_PER_USER (20)  how many live tokens a user may create for themselves (POST /api/v1/me/tokens)
   LESTO_TRUSTED_PROXIES  addresses or CIDRs whose X-Forwarded-For names the client (default: loopback)
+  LESTO_LOGIN_ALLOW  addresses or CIDRs (an office, a VPN exit) whose logins skip the per-username slow lane and
+              the per-address limit; the per-name-and-address limit stays (default: none; TKT-294, TKT-325)
   LESTO_HASH_CONCURRENCY  password hashes computed at once (default 2; each scrypt takes ~128 MB)
   LESTO_REQUEST_TIMEOUT_SECONDS  a connection that sends or takes nothing for this long is closed (default 30; TKT-244)
   LESTO_MAX_CONNECTIONS  connections served at once; more get 503 at once (default 100; TKT-244)
+  LESTO_RATE_READ (1200), LESTO_RATE_WRITE (300)  API requests a minute per token or signed-in user, reads and
+              writes apart; LESTO_RATE_ADDR (6000) per client address; 0 = unlimited. Over it: 429 + Retry-After.
+              LESTO_RATE_LIMIT=off switches all three off (TKT-111, ADR-0009 §10)
   LESTO_FACES_DIR  portrait photos (<name>.jpg + <name>-bust.jpg); default static/faces, "off" for none (TKT-59)
   LESTO_AUTO_MIGRATE  0 to leave pending schema migrations to `lesto db upgrade` (default 1; TKT-68)
   LESTO_FAILURE_BACKOFF_SECONDS  wait before exiting after a failed start, for launchd (default 60; TKT-68)
@@ -45,6 +56,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import socket
 import sqlite3
@@ -53,6 +65,7 @@ import sys
 import threading
 import time
 import traceback
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -112,7 +125,10 @@ from lesto.storage import runner as migrations  # noqa: E402 -- needs SQLAlchemy
 from lesto.api import v1 as api_v1  # noqa: E402 -- the /api/v1 route table and handlers (TKT-104, TKT-105)
 from lesto.api.errors import ApiError, detail as api_detail  # noqa: E402
 from lesto.api.routing import scope_allows  # noqa: E402
+from lesto import layout  # noqa: E402 -- stdlib: which kind of install this is, for the restart hints (TKT-334)
 from lesto import accounts  # noqa: E402 -- stdlib: password hashing, account rules, login throttle (TKT-243)
+from lesto import publicurl  # noqa: E402 -- stdlib: what LESTO_PUBLIC_URL says about who can reach us (TKT-296)
+from lesto import ratelimit  # noqa: E402 -- stdlib: the API rate limits, in memory (TKT-111)
 from lesto.notify import telegram as telegram_api, worker as notify_worker  # noqa: E402 -- TKT-231, stdlib + Store
 from lesto.storage.repos.labels import decode as decode_labels, encode as encode_labels  # noqa: E402
 from lesto.storage.repos.sessions import LastSeenBuffer  # noqa: E402
@@ -160,6 +176,11 @@ def config_file():
 
 
 CONFIG_FILE = config_file()
+# TKT-340: a settings file that was named and is not there. Only a service definition (the packaged unit and plist
+# set LESTO_CONFIG_FILE) or a person who sets the variable names one; a checkout, `lesto serve` and pipx never do,
+# and their default <data dir>/config.env is optional as ever. Read from the real environment, before the file is
+# loaded, as config_file() reads it. "Not there" is what _load_config_file takes as nothing to load: not a file.
+CONFIG_MISSING = bool((env("CONFIG_FILE") or "").strip()) and not CONFIG_FILE.is_file()
 _load_config_file(CONFIG_FILE)
 
 # Which database (ADR-0010 §1): LESTO_DATABASE_URL, the LESTO_DB_* keys, LESTO_DB, or SQLite in the data dir.
@@ -208,9 +229,40 @@ REQUIRE_TOKEN = env("REQUIRE_TOKEN", "").strip().lower() in ("1", "true", "yes",
 # and only while no user exists; accounts needs a session or a token. Unset is none until the first user exists.
 # A value we don't know fails closed (accounts) with a warning.
 AUTH_SETTING = env("AUTH", "").strip().lower()
+# TKT-340: a service whose settings file is missing (`lesto service install` without `lesto setup`, or a deleted
+# file) has nothing that says who may use the board, and a proxy in front of it cannot always be told from a local
+# program. It then runs as LESTO_AUTH=accounts: the login page and 401, with or without users. LESTO_AUTH=none in
+# the environment is the operator's own word and stays. A file that exists is never touched by this rule,
+# whatever it says. The server still starts: the first admin and a local token are made at the terminal.
+ACCOUNTS_FOR_MISSING_CONFIG = CONFIG_MISSING and AUTH_SETTING == ""
+if ACCOUNTS_FOR_MISSING_CONFIG:
+    AUTH_SETTING = "accounts"
 AUTH_SETTING_PROBLEM = (None if AUTH_SETTING in ("", "none", "accounts") else
                         f"LESTO_AUTH={AUTH_SETTING!r} is not none or accounts; using accounts")
-TOKENS_REQUIRED = EXPOSED or REQUIRE_TOKEN or AUTH_SETTING not in ("", "none")  # by configuration; see auth_required()
+# LESTO_PUBLIC_URL (TKT-296, ADR-0017 §6): the board's address as people open it. A public host (anything but
+# loopback and *.ts.net, see lesto/publicurl.py) or a value that can't be read means strangers may arrive through a
+# proxy on this machine, from 127.0.0.1: accounts are then required from the first start, before any user exists.
+PUBLIC_URL_RAW = (env("PUBLIC_URL") or "").strip()
+PUBLIC_URL_PARTS = publicurl.parse(PUBLIC_URL_RAW)  # (url, scheme, host, port) or None
+PUBLIC_URL = PUBLIC_URL_PARTS[0] if PUBLIC_URL_PARTS else None
+PUBLIC_HOST = PUBLIC_URL_PARTS[2] if PUBLIC_URL_PARTS else None
+PUBLIC_ORIGIN = publicurl.origin(PUBLIC_URL)  # (scheme, host, port) or None: what a browser's Origin must equal
+PUBLIC_KIND = publicurl.kind(PUBLIC_URL_RAW)
+PUBLIC_NAME = PUBLIC_KIND in publicurl.FAIL_CLOSED
+# by configuration; see auth_required()
+TOKENS_REQUIRED = EXPOSED or REQUIRE_TOKEN or AUTH_SETTING not in ("", "none") or PUBLIC_NAME
+# LESTO_AUTH=none with a public name is a mistake, not a mode: main() stops before the bind. (TOKENS_REQUIRED is
+# true all the same, so nothing that imports this module is token-free either.)
+PUBLIC_NAME_REFUSAL = None
+if PUBLIC_NAME and AUTH_SETTING == "none":
+    PUBLIC_NAME_REFUSAL = (
+        "refusing to start: LESTO_AUTH=none together with LESTO_PUBLIC_URL="
+        + (f"{PUBLIC_URL}, a public address" if PUBLIC_KIND == publicurl.PUBLIC else
+           "a value that is not an http(s) URL (so it can't be told whether it is public)")
+        + ". Behind a proxy every visitor reaches Lesto from 127.0.0.1, so without accounts anyone who finds the "
+          "address would be the admin. Remove LESTO_AUTH=none (accounts are then required; make the first admin "
+          "with `lesto user add NAME --admin --local`), or remove LESTO_PUBLIC_URL if this board is only used on "
+          "this machine")
 EXPOSED_REFUSAL = (
     f"refusing to listen on {HOST or '*'}:{PORT}: it is not a loopback address. There the API requires a token and\n"
     "the web board a login, and nothing encrypts the connection. To reach the board from other devices, keep\n"
@@ -252,18 +304,22 @@ FACES_DIR = _faces_dir()
 
 
 def _allowed_host_names():
-    """Host names a request may address (TKT-51): loopback, this Mac, LESTO_HOST, plus LESTO_ALLOWED_HOSTS.
+    """Host names a request may address (TKT-51): loopback, this Mac, LESTO_HOST, the host of LESTO_PUBLIC_URL
+    (TKT-296), plus LESTO_ALLOWED_HOSTS.
 
     Checking Host stops DNS rebinding (an attacker's domain re-resolved to 127.0.0.1 can't read the board).
     LESTO_ALLOWED_HOSTS is comma-separated; "*.example" also matches any subdomain. Its default, *.ts.net,
     covers `tailscale serve`, which forwards the browser's Host (the tailnet name). Only Tailscale can
-    publish ts.net DNS, so no one can rebind such a name to this Mac's loopback.
+    publish ts.net DNS, so no one can rebind such a name to this Mac's loopback. With a public LESTO_PUBLIC_URL
+    that default is dropped: such a server answers its own name, not every tailnet's. A LESTO_ALLOWED_HOSTS that
+    is set is used exactly as written. Names only: the port of a Host header is never compared.
     """
     me = socket.gethostname().lower().rstrip(".")
     short = me.split(".")[0]
     names = {"localhost", "127.0.0.1", "::1", me, short, short + ".local", HOST.lower()} - {"", "0.0.0.0", "::"}
-    extra = {h.strip().lower().rstrip(".") for h in env("ALLOWED_HOSTS", "*.ts.net").split(",")}
-    return frozenset((names | extra) - {""})
+    default = "" if PUBLIC_KIND == publicurl.PUBLIC else "*.ts.net"
+    extra = {h.strip().lower().rstrip(".") for h in env("ALLOWED_HOSTS", default).split(",")}
+    return frozenset((names | extra | {PUBLIC_HOST or ""}) - {""})
 
 
 ALLOWED_HOSTS = _allowed_host_names()
@@ -271,16 +327,25 @@ ALLOWED_HOSTS = _allowed_host_names()
 
 def host_allowed(value):
     """True if a Host header value ("name", "name:port", "[::1]:port") or URL host is on the allow-list."""
-    host = (value or "").strip().lower()
-    if host.startswith("["):  # IPv6 literal
-        host = host[1:].split("]", 1)[0]
-    elif host.count(":") == 1:
-        host = host.split(":", 1)[0]
-    host = host.rstrip(".")
+    host = publicurl.split_host(value)[0]
     if not host:
         return False
     return host in ALLOWED_HOSTS or any(
         a.startswith("*.") and host.endswith(a[1:]) for a in ALLOWED_HOSTS)
+
+
+def origin_is_this_site(origin, host_header):
+    """True if an Origin header names this site by scheme, host and port (TKT-258): the origin of LESTO_PUBLIC_URL,
+    or an allowed host with the request's own scheme and port. Asked where a cookie is the credential and the
+    browser sent no Sec-Fetch-Site (lesto/api/v1.py, require_same_origin).
+
+    The request's own scheme: Lesto listens on plain http, and X-Forwarded-Proto is never trusted. Only an https
+    LESTO_PUBLIC_URL says that a proxy in front speaks https, and then every request is https (so plain http on
+    the public name, where anyone on the path can write the page, is another origin) except one addressed to a
+    loopback name, which reached the listener directly, as a script on this machine does."""
+    direct = publicurl.literal_loopback(publicurl.split_host(host_header)[0])
+    return publicurl.same_origin(origin, host_header, "https" if secure_cookies() and not direct else "http",
+                                 PUBLIC_ORIGIN, host_allowed)
 
 # A workflow (TKT-35) is an ordered list of statuses, each {id, label, color, kind}. Tickets start in the first one
 # and can move between any of them. Kinds: waiting; active (live work, shows time in status); finished (counts
@@ -342,10 +407,22 @@ REQUEST_TIMEOUT = _positive("REQUEST_TIMEOUT_SECONDS", 30)
 MAX_CONNECTIONS = max(1, int(_positive("MAX_CONNECTIONS", 100)))
 SESSION_IDLE = timedelta(days=_positive("SESSION_IDLE_DAYS", 14))
 SESSION_MAX = timedelta(days=_positive("SESSION_MAX_DAYS", 90))
+MAX_TOKENS_PER_USER = max(1, int(_positive("MAX_TOKENS_PER_USER", 20)))  # live tokens a user may make (TKT-295)
 LAST_SEEN = LastSeenBuffer(interval=_positive("SESSION_FLUSH_SECONDS", 3600))
 LOGIN_THROTTLE = accounts.LoginThrottle()
 TRUSTED_PROXIES, TRUSTED_PROXIES_UNREADABLE = accounts.parse_proxies(env("TRUSTED_PROXIES", ""))
-accounts.configure(concurrency=_positive("HASH_CONCURRENCY", 2))
+# TKT-111 (ADR-0009 §10): token buckets in memory, per principal (reads and writes apart) and per client address.
+# No database access and nothing at startup; lesto/api/v1.py asks it in both request pipelines.
+_rate_on, _rates, RATE_LIMIT_PROBLEMS = ratelimit.parse_settings(env)
+RATE_LIMITER = ratelimit.RateLimiter(_rates, _rate_on)
+# TKT-294, TKT-325: callers from these addresses skip the username's slow lane and the address limit (never the
+# pair limit).
+LOGIN_ALLOW, LOGIN_ALLOW_UNREADABLE = accounts.parse_networks(env("LOGIN_ALLOW", ""))
+DEVICE_KEY = accounts.DeviceKey(DATA_DIR / accounts.DEVICE_KEY_FILE)  # made at the first login, never at startup
+accounts.configure(concurrency=_positive("HASH_CONCURRENCY", 2), log=lambda line: log("WARNING: " + line))
+# TKT-328: requests that token-free mode refused because they came through a proxy; one log line an hour, and a
+# health warning while the last one is that fresh (the proxy's operator sees 401, the machine's owner sees why).
+PROXIED_LOG = accounts.ProxiedLog(log=lambda line: log("WARNING: " + line))
 USERS_MARKER = DATA_DIR / accounts.USERS_MARKER  # "this instance has had a user", for when the database can't be asked
 _users_seen = False  # users are never deleted, so "a user exists" only ever turns true while the server runs
 
@@ -441,11 +518,16 @@ def auth_mode_line():
              "`lesto token create --local NAME --scope admin`")
     if TOKENS_REQUIRED:
         why = ("the bind is not loopback" if EXPOSED else "LESTO_REQUIRE_TOKEN=1" if REQUIRE_TOKEN
-               else f"LESTO_AUTH={AUTH_SETTING}")
+               else "the settings file is missing" if ACCOUNTS_FOR_MISSING_CONFIG
+               else f"LESTO_AUTH={AUTH_SETTING}" if AUTH_SETTING not in ("", "none")
+               else "LESTO_PUBLIC_URL is a public address" if PUBLIC_KIND == publicurl.PUBLIC
+               else "LESTO_PUBLIC_URL can't be read, so it is treated as public")
         return (f"auth: a login or a token is required ({why}); requests without a session cookie or "
                 f"Authorization: Bearer get 401. {first}")
     return ("auth: token-free mode on this loopback bind while the database holds no user account: requests without "
-            "a token act as the local admin, and so does every device behind `tailscale serve`. It ends when the "
+            "a token act as the local admin, and so does every device behind `tailscale serve`. A request that "
+            "comes through any other reverse proxy gets 401: set LESTO_PUBLIC_URL to the address people open. "
+            "Token-free mode ends when the "
             "first user exists (`lesto user add NAME --admin --local`); LESTO_AUTH=accounts or LESTO_REQUIRE_TOKEN=1 "
             "ends it now")
 
@@ -581,16 +663,36 @@ LOG_KEEP = int(env("LOG_KEEP", "5"))  # rotated files server.log.1 .. server.log
 _log_lock = threading.Lock()
 
 
+LOG_MODE = 0o640  # owner and group, never others; what install.sh gives the file it creates (layout.log_mode)
+
+
 def open_log_file():
     """LOG_FILE opened for appending, as whoever runs the server, never through a symbolic link (O_NOFOLLOW) and
     only when it is a regular file (TKT-314). O_NONBLOCK so that a FIFO planted at the name fails instead of
-    hanging the start; it means nothing on a regular file. Mode 0640 less the umask (0600 under the unit's 0077).
-    Raises OSError."""
+    hanging the start; it means nothing on a regular file. A file this call creates (a first start, every
+    rotation) gets mode 0640 whatever the umask (fchmod, TKT-323: the unit's UMask=0077 used to leave 0600, which
+    locked out a reader in the service's group after the first rotation). A file that was already there keeps
+    the mode it has: it may be the operator's choice. Raises OSError."""
     safe = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)  # neither exists on Windows
-    fd = os.open(LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND | safe, 0o640)
+    flags = os.O_WRONLY | os.O_APPEND | safe
+    for _ in range(3):  # twice is enough unless the name is created and removed between the two opens
+        try:
+            # O_EXCL tells a file created here from one found here; it never follows a link at the name either
+            fd, created = os.open(LOG_FILE, flags | os.O_CREAT | os.O_EXCL, LOG_MODE), True
+            break
+        except FileExistsError:
+            try:
+                fd, created = os.open(LOG_FILE, flags), False
+                break
+            except FileNotFoundError:
+                continue
+    else:
+        raise OSError(errno.EAGAIN, "appears and disappears", str(LOG_FILE))
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, "not a regular file", str(LOG_FILE))
+        if created and hasattr(os, "fchmod"):
+            os.fchmod(fd, LOG_MODE)
     except OSError:
         os.close(fd)
         raise
@@ -662,6 +764,23 @@ def log(msg):
         except OSError as e:  # never let log housekeeping take the server down
             print(f"[{now()}] log rotation failed: {e}", flush=True)
         print(f"[{now()}] {msg}", flush=True)
+
+
+def login_burst(kind, who, address, count):
+    """A login-throttle key crossed its limit (TKT-294): one line in the log. The throttle hands over at most one
+    per key per 15 minutes and 20 an hour in all, so guesses can't flood it. `who` is how the log names the target
+    (an unknown username by two characters only). The same burst is also the `account.login_burst` event (TKT-248):
+    v1's _failed() hands it to LOGIN_BURSTS. The line stays: it is what is left when that event is dropped."""
+    t = LOGIN_THROTTLE
+    if kind == "pair":
+        text = f"{count} failed logins for {who} from {address} within {t.window / 60:g} min; that address now waits"
+    elif kind == "address":
+        text = (f"{count} failed logins from {address} within {t.window / 60:g} min, whatever the username; "
+                "that address now waits")
+    else:
+        text = (f"more than {t.SLOW_LIMIT} failed logins for {who} within {t.SLOW_WINDOW:g} s (the last from "
+                f"{address}); new devices wait up to {t.SLOW_WAIT:g} s per try for that name while it lasts")
+    log(f"login burst: {text}")
 
 
 def connect(path=None):
@@ -1632,9 +1751,10 @@ def project_dict(row, tx=None):
     return d
 
 
-def ticket_dict(row, project_key, tx=None, full=False, statuses=None, parents=None, blockers=None):
+def ticket_dict(row, project_key, tx=None, full=False, statuses=None, parents=None, blockers=None, stored=False):
     """A ticket as the API shows it. A page of tickets passes `parents` ({id: number}) and `blockers` ({id: [...]})
-    fetched in one query each, instead of two queries per ticket."""
+    fetched in one query each, instead of two queries per ticket. stored: comment authors and history actors as
+    stored, for the export (legacy_rows)."""
     d = dict(row)
     d["key"] = f"{project_key}-{row['number']}"
     d["project"] = project_key
@@ -1655,8 +1775,8 @@ def ticket_dict(row, project_key, tx=None, full=False, statuses=None, parents=No
         # blocked while any blocker is not finished yet (TKT-12)
         d["blocked"] = any(b["st"] not in finished_ids(parse_statuses(b["statuses"])) for b in bl)
     if full and tx is not None:
-        d["comments"] = tx.comments.list(row["id"])
-        d["history"] = tx.history.list(row["id"])
+        d["comments"] = legacy_rows(tx.comments.list(row["id"]), "author", "author_principal", stored)
+        d["history"] = legacy_rows(tx.history.list(row["id"]), "actor", "actor_principal", stored)
         d["blocks"] = tx.links.blocks(row["id"])
         d["children"] = [f"{project_key}-{n}" for n in tx.tickets.children_numbers(row["id"])]
     return d
@@ -1677,15 +1797,7 @@ def _telegram_token_file():
     return p if p.is_absolute() else DATA_DIR / p
 
 
-def _public_url():
-    """LESTO_PUBLIC_URL: the board's address as people open it, for the link line of a message. None when unset or
-    not an http(s) URL (config_warnings says so)."""
-    v = (env("PUBLIC_URL") or "").strip().rstrip("/")
-    return v if re.fullmatch(r"https?://[^\s/?#]+(/[^\s?#]*)?", v) else None
-
-
 TELEGRAM_TOKEN_FILE = _telegram_token_file()
-PUBLIC_URL = _public_url()
 NOTIFY_POLL_SECONDS = max(0.05, float(env("NOTIFY_POLL_SECONDS", str(notify_worker.POLL_SECONDS))))
 TELEGRAM_TOKEN = None       # set by load_telegram_settings(), in memory only
 TELEGRAM_API_BASE = telegram_api.API_BASE
@@ -1772,9 +1884,163 @@ def emit(ctx, tx, etype, subject_type, subject_key, data, ts, project=None, agen
                      actor_principal=ctx.principal, actor_agent=agent or None)
 
 
+# ---- account.login_burst (TKT-248): the seam between the login throttle and the change feed.
+# v1's _failed() reports each Burst of the throttle with LOGIN_BURSTS.report(kind, address, count, username=...,
+# submitted=...)
+# (lesto/accounts.py BurstReporter: capped, on its own thread). This is the write it makes.
+
+def write_login_burst_event(event):
+    """One `account.login_burst` in its own small transaction through the normal write path. Raises when the
+    database is busy, unreachable or this server lost its lease: the reporter logs that and drops the event."""
+    if EXTERNAL_DB and LEASE is not None and LEASE.state == "lost":
+        raise StoreUnavailable("this server lost its database lease")
+    ctx = RequestContext(principal="local", agent=None, request_id=new_request_id())
+    with STORE.write(ctx, on_commit=mark_dirty) as tx:
+        accounts.record_login_burst(tx, event, now())
+        tx.meta.bump_revision()
+
+
+LOGIN_BURSTS = accounts.BurstReporter(write_login_burst_event, lambda msg: log(msg), window=LOGIN_THROTTLE.window)
+
+
 def attribution(principal, agent):
-    """ADR-0009 §4: {"principal", "agent"}; rows from before tokens have no principal."""
+    """ADR-0009 §4: {"principal", "agent"}; rows from before tokens have no principal. The stored shape: event
+    payloads hold it as is. A response adds `display` (shown_attribution)."""
     return {"principal": principal or None, "agent": agent or None}
+
+
+# ---- who is shown (TKT-320, ADR-0017 "who is shown"): THE rule, for every response of the server.
+# The principal is who authenticated (a user, a token's name, `local` without accounts). The agent is a label the
+# client sends (`actor`): anyone holding a token can send any text there. What is shown depends on WHAT the
+# principal is: a person's claim never stands alone; a service token (made by an admin for agents and scripts,
+# belonging to no person) shows the agent it names, unless that name is a real user's or another token's.
+# Computed when a response is built, never stored: old rows follow a changed rule.
+
+TOKEN_FREE_PRINCIPAL = "local"
+
+
+@dataclasses.dataclass(frozen=True)
+class Names:
+    """The principals of this instance, as name keys: every username, and every service token's name. A user's own
+    token is not one: it acts as the user, and its name is a label its owner chose."""
+    users: frozenset = frozenset()
+    tokens: frozenset = frozenset()
+
+
+def read_names(tx):
+    """Names from two existing list reads, users and tokens (no query of its own, none per user). A token with no
+    user_id is a service token; only those names are principals. (A token row's `principal` column is who CREATED
+    the token, so it cannot tell the two apart.) A member who names a personal token "backend-developer"
+    therefore changes nothing about how a service token's agent of that name is shown."""
+    return Names(frozenset(accounts.name_key(u["username"]) for u in tx.users.list()),
+                 frozenset(accounts.name_key(t["name"]) for t in tx.tokens.list() if t["user_id"] is None))
+
+
+_shown = threading.local()  # .names: the Names of the request this thread is answering, read at most once
+
+
+def forget_names():
+    """At the start and at the end of every request (Handler._serve): the next one reads the names again, and no
+    thread keeps a set from a request it has finished."""
+    _shown.names = None
+
+
+def current_names():
+    """The Names for the request being answered, read on first use and kept for the rest of the request: in the
+    transaction the request has open (STORE.current(); the serializers are not handed it), so no second
+    connection is taken; in a short read of its own only when none is open. Never asked for on an instance whose
+    rows are all by `local`."""
+    names = getattr(_shown, "names", None)
+    if names is None:
+        tx = STORE.current()
+        if tx is not None:
+            names = read_names(tx)
+        else:
+            with STORE.read(SYSTEM_CTX) as own:
+                names = read_names(own)
+        _shown.names = names
+    return names
+
+
+def _claim_text(agent):
+    """The claimed name as one line of visible text: no line break, control or invisible formatting character
+    (a right-to-left override, a zero-width space) reaches the text a reader takes for a name."""
+    visible = "".join(" " if ch.isspace() else ch for ch in str(agent)
+                      if ch.isspace() or unicodedata.category(ch) not in ("Cc", "Cf"))
+    return " ".join(visible.split())
+
+
+def who_is_shown(principal, agent, names=None):
+    """(display, service) for a stored (principal, agent):
+    - no principal (rows from before tokens): the agent
+    - principal `local` (token-free: nobody to impersonate): the agent, else "local"; exactly as before accounts
+    - no agent, or the agent is the principal's own name (case ignored): the principal
+    - the principal is a user (a login, or that user's own token): "<user> via <agent>", the person always first
+    - the principal is a service token: the agent alone, as on a board without accounts; but "<token> via <agent>"
+      when the agent is the name of a user or of another token, so a shared token cannot show as a person
+    `service` is true for a service token's row, whatever it claims: it comes from the principal alone.
+    names: the instance's Names; None (nobody could say what the principal is) takes the careful reading, the
+    principal first and no service mark."""
+    principal, agent = principal or None, agent or None
+    if principal is None:
+        return agent, False
+    if principal == TOKEN_FREE_PRINCIPAL:
+        return agent or TOKEN_FREE_PRINCIPAL, False
+    key = accounts.name_key(principal)
+    service = names is not None and key not in names.users
+    claim = _claim_text(agent) if agent else ""
+    claimed = accounts.name_key(claim)
+    if not claim or claimed == key:
+        return principal, service
+    if service and claimed not in names.users and claimed not in names.tokens:
+        return claim, True
+    return f"{principal} via {claim}", service
+
+
+def display_name(principal, agent, names=None):
+    return who_is_shown(principal, agent, names)[0]
+
+
+def _names_for(principal):
+    """The request's Names when the rule needs them (a real principal), else nothing is read."""
+    return current_names() if principal and principal != TOKEN_FREE_PRINCIPAL else None
+
+
+def shown_attribution(principal, agent, names=None):
+    """An attribution as a v1 response gives it: the stored pair, `display` and `service`."""
+    display, service = who_is_shown(principal, agent, names or _names_for(principal))
+    return {**attribution(principal, agent), "display": display, "service": service}
+
+
+def with_display(stored):
+    """A stored attribution ({"principal", "agent"}, as an event holds it) for a response; None stays None."""
+    if not isinstance(stored, dict):
+        return stored
+    return shown_attribution(stored.get("principal"), stored.get("agent"))
+
+
+def legacy_name(principal, claim, names=None):
+    """The `author` / `actor` text of the frozen legacy /api. The claim as stored, untouched, for a row without a
+    principal or by `local` (byte-identical to before) and for a service token that names nobody; else the shown
+    name: the agent a service token names (what this API always gave), "<user> via <agent>" for a person."""
+    if not principal or principal == TOKEN_FREE_PRINCIPAL:
+        return claim
+    display, service = who_is_shown(principal, claim, names or _names_for(principal))
+    return claim if service and not claim else display
+
+
+def legacy_rows(rows, name, principal, stored=False):
+    """Repository rows as the legacy /api lists them: `name` (author, actor) by legacy_name(), and the principal
+    column, which that API never had, left out. stored: the claim as it is stored (the JSON export, a document of
+    the data: its bytes are the same as before)."""
+    out = []
+    for r in rows:
+        d = dict(r)
+        who = d.pop(principal)
+        if not stored:
+            d[name] = legacy_name(who, d[name])
+        out.append(d)
+    return out
 
 
 def ticket_summary(row, project_key):
@@ -2732,10 +2998,11 @@ def mcp_setup(with_path, root=None, in_checkout=None):
 
 
 def meta(ctx, tx, q, body):
-    labels = {}  # every workflow's labels, for the activity feed, which spans projects
-    for statuses in tx.workflows.all_statuses():
-        labels.update({s["id"]: s["label"] for s in parse_statuses(statuses)})
-    return {"version": __version__, "build": app_version(), "photos": face_photos(), "statuses": DEFAULT_STATUSES, "status_labels": labels,
+    """Open to anyone; `photos` and `status_labels` (every workflow's labels, for the activity feed, which spans
+    projects) are empty for a caller who may not see the team (TKT-327, api_v1.sees_team)."""
+    labels = api_v1.team_labels(ctx, tx)
+    photos = face_photos() if api_v1.sees_team(ctx) else []
+    return {"version": __version__, "build": app_version(), "photos": photos, "statuses": DEFAULT_STATUSES, "status_labels": labels,
             "types": TYPES, "priorities": PRIORITIES, "stuck_days": STUCK_DAYS}
 
 
@@ -2758,10 +3025,11 @@ def activity(ctx, tx, q, body):
         "ticket": f"{r['pkey']}-{r['number']}", "title": r["title"], "type": r["type"],
         "field": "parent" if r["field"] == "parent_id" else r["field"],
         "old": val(r["field"], r["old_value"]), "new": val(r["field"], r["new_value"]),
-        "actor": r["actor"], "at": r["created_at"]}) for r in hist]
+        "actor": legacy_name(r["actor_principal"], r["actor"]), "at": r["created_at"]}) for r in hist]
     entries += [((r["created_at"], 1, r["id"]), {
         "ticket": f"{r['pkey']}-{r['number']}", "title": r["title"], "type": r["type"], "field": "comment",
-        "old": None, "new": r["body"], "actor": r["author"], "at": r["created_at"]}) for r in comm]
+        "old": None, "new": r["body"], "actor": legacy_name(r["author_principal"], r["author"]),
+        "at": r["created_at"]}) for r in comm]
     entries.sort(key=lambda e: e[0], reverse=True)
     return [e for _, e in entries[:limit]]
 
@@ -2787,7 +3055,8 @@ def export_all(ctx, tx, q, body):
     out = []
     for p in tx.projects.list_by_key():
         d = project_dict(p)
-        d["tickets"] = [ticket_dict(t, p["key"], tx, full=True) for t in tx.tickets.list_by_number(p["id"])]
+        d["tickets"] = [ticket_dict(t, p["key"], tx, full=True, stored=True)
+                        for t in tx.tickets.list_by_number(p["id"])]
         out.append(d)
     return {"exported_at": now(), "projects": out,
             "workflows": [workflow_dict(tx, w) for w in tx.workflows.list_by_id()]}
@@ -2809,8 +3078,10 @@ def health(ctx, tx, q, body):
     `ok` also needs the database to answer now."""
     database = database_health()
     ok = SCHEMA_STATE.serving and (not EXTERNAL_DB or database.get("reachable") is True)
+    findings = health_findings()
     return {"ok": ok, "backups": backup_health(), "version": __version__, "build": app_version(),
-            "exposed": EXPOSED, "database": database}
+            "exposed": EXPOSED, "database": database, "warnings": [text for _, text in findings],
+            "warning_codes": list(dict.fromkeys(code for code, _ in findings))}
 
 
 ROUTES = [
@@ -2869,7 +3140,7 @@ def legacy_scope(fn, method):
 
 
 def public_health(full, scope):
-    """What health shows a caller: ok, version and build to anyone; the rest (exposed, backups, database) needs read
+    """What health shows a caller: ok, version and build to anyone; the rest (exposed, backups, database, warnings) needs read
     (ADR-0009 §11). In token-free mode everyone is the local admin and sees it all, as before."""
     if scope_allows(scope, "read"):
         return full
@@ -3022,10 +3293,13 @@ class Handler(BaseHTTPRequestHandler):
     def _serve(self, fn, *args):
         """Run one request; a client that stops sending its body, or stops reading the answer, loses the
         connection instead of holding the thread."""
+        forget_names()  # who is shown (TKT-320): the names are read again for each request
         try:
             return fn(*args)
         except (SlowClient, TimeoutError):
             self.close_connection = True
+        finally:
+            forget_names()
 
     def end_headers(self):
         # Here rather than in _send so every response carries them, send_error()'s included (TKT-56).
@@ -3039,19 +3313,22 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/") and not is_v1(path):  # every legacy response: errors and send_error's too
             for name, value in legacy_headers(path).items():
                 self.send_header(name, value)
+            if code != 429:  # the quota left (TKT-111); a 429 carries its own bucket's numbers
+                for name, value in getattr(self, "_quota", {}).items():
+                    self.send_header(name, value)
 
     def log_message(self, fmt, *args):
         if env("LOG"):
             super().log_message(fmt, *args)
 
-    def _send(self, status, payload, ctype="application/json", headers=None):
+    def _send(self, status, payload, ctype="application/json", headers=None, cache="no-store"):
         data = payload if isinstance(payload, bytes) else json.dumps(payload, indent=1).encode()
         self.send_response(status)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache)
         self.end_headers()
         self.wfile.write(data)
 
@@ -3099,11 +3376,17 @@ class Handler(BaseHTTPRequestHandler):
         sending the refusal in the legacy shape, {"error": "<text>"}: 401 + WWW-Authenticate for a missing or bad
         token, 403 for a scope too small, 503 when the token can't be checked now."""
         try:
-            auth = api_v1.authenticate(self.headers, request_id, self.command, self.client_address[0])
+            limited = fn is not health  # TKT-111: the address before the token is looked up, the principal after
+            if limited:
+                api_v1.limit_address(self.headers, self.client_address[0], self._quota)
+            auth = api_v1.authenticate(self.headers, request_id, self.command, self.client_address[0],
+                                       self.request_version)
+            if limited:
+                api_v1.limit_principal(auth, self.command, self._quota)
             need = legacy_scope(fn, self.command)
             if not scope_allows(auth.scope, need):
                 if auth.scope is None:
-                    raise api_v1.unauthenticated(api_v1.NO_CREDENTIALS)
+                    raise api_v1.no_credentials(auth)
                 raise ApiError(403, f"this needs the {need} scope")
             if need != "none":
                 api_v1.require_password_changed(auth, None)  # a one-time password opens nothing on the legacy API
@@ -3123,6 +3406,7 @@ class Handler(BaseHTTPRequestHandler):
         return None
 
     def _api(self, method):
+        self._quota = {}  # the RateLimit-* headers of this request, once a bucket counted it (TKT-111)
         if self._refused(method):
             return
         url = urlparse(self.path)
@@ -3198,21 +3482,26 @@ class Handler(BaseHTTPRequestHandler):
             log(f"internal error {request_id} on {method} {url.path}:\n{traceback.format_exc().rstrip()}")
             self._send(500, {"error": "internal error", "id": request_id})
 
-    def _v1(self, method):
-        """/api and /api/v1/...: the v1 pipeline (lesto/api/v1.py, ADR-0009 A.1), then the transport."""
-        out = api_v1.handle(method, self.path, self.headers, self.rfile, self.client_address[0])
+    def _v1(self, method, head=False):
+        """/api and /api/v1/...: the v1 pipeline (lesto/api/v1.py, ADR-0009 A.1), then the transport. `head`
+        (TKT-319): the request was a HEAD. The pipeline ran once, as the GET it stands for, and the answer is that
+        GET's status and headers, Content-Length included (RFC 9110 §9.3.2), without the body. The request line's
+        version goes along for a HEAD as for every method: token-free mode refuses what looks proxied (TKT-328)."""
+        out = api_v1.handle(method, self.path, self.headers, self.rfile, self.client_address[0],
+                            self.request_version)
         if out.close:
             self.close_connection = True
         self.send_response(out.status)
         for name, value in out.headers.items():
-            self.send_header(name, value)
+            for one in (value if isinstance(value, (list, tuple)) else (value,)):  # a login sets two cookies
+                self.send_header(name, one)
         self.send_header("API-Version", api_v1.API_VERSION)
         if out.status != 204:
             self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(out.body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        if out.body:
+        if out.body and not head:
             self.wfile.write(out.body)
 
     def do_GET(self):
@@ -3234,11 +3523,8 @@ class Handler(BaseHTTPRequestHandler):
             f = STATIC / "manifest.webmanifest"
         elif path in ("/", "/index.html") or not path.startswith("/static/"):
             f = STATIC / "index.html"
-        elif path.startswith("/static/faces/"):  # portraits come from FACES_DIR, and only as .jpg (TKT-59)
-            name = path[len("/static/faces/"):]
-            f = FACES_DIR / name if FACES_DIR and re.fullmatch(r"[a-z0-9][a-z0-9-]*\.jpg", name) else None
-            if not f or not f.is_file():
-                return self._send(404, {"error": "not found"})
+        elif path.startswith("/static/faces/"):
+            return self._face(path[len("/static/faces/"):])
         else:
             f = (STATIC / path[len("/static/"):]).resolve()
             if STATIC.resolve() not in f.parents or not f.is_file():
@@ -3248,6 +3534,55 @@ class Handler(BaseHTTPRequestHandler):
                  ".webmanifest": "application/manifest+json", ".woff2": "font/woff2",
                  ".txt": "text/plain; charset=utf-8"}.get(f.suffix, "application/octet-stream")
         self._send(200, f.read_bytes(), ctype)
+
+    def _face(self, name):
+        """A portrait: from FACES_DIR, and only as .jpg (TKT-59). It shows a person of the team, so it is for a
+        caller who may see the team (TKT-327, api_v1.sees_team): where accounts are required, a login session or a
+        token; in token-free mode the `local` caller, as before, which a request that came through a proxy is not
+        (TKT-328, accounts.looks_proxied). The caller is checked before the name, so
+        without credentials every name answers 401, whether or not it has a portrait. Never counted by the rate
+        limiter: it is a static file."""
+        request_id = new_request_id()
+        try:
+            auth = api_v1.authenticate(self.headers, request_id, "GET", self.client_address[0],
+                                       self.request_version)  # TKT-328: a proxied caller is not `local` here either
+            if auth.scope is None:
+                if auth.auth is not None and auth.auth.proxied:
+                    raise api_v1.no_credentials(auth)  # token-free, but through a proxy: say what to set
+                raise api_v1.unauthenticated("sign in to see portraits")
+            api_v1.require_password_changed(auth, None)
+            if not api_v1.sees_team(auth):
+                raise ApiError(403, "this needs the read scope")
+        except ApiError as e:
+            return self._send(e.status, {"error": e.message}, headers=e.headers)
+        except (StoreBusy, StoreUnavailable) as e:
+            log(f"database unavailable checking who asks for a portrait (request {request_id}): {type(e).__name__}")
+            return self._send(503, {"error": "unavailable: the login can't be checked now; try again"},
+                              headers={"Retry-After": "5"})
+        except Exception:  # noqa: BLE001 -- details go to server.log under an id, never to the client (TKT-55)
+            log(f"internal error {request_id} checking who asks for a portrait:\n{traceback.format_exc().rstrip()}")
+            return self._send(500, {"error": "internal error", "id": request_id})
+        f = FACES_DIR / name if FACES_DIR and re.fullmatch(r"[a-z0-9][a-z0-9-]*\.jpg", name) else None
+        if not f or not f.is_file():
+            return self._send(404, {"error": "not found"})
+        # Behind a login the browser may keep it for an hour, a shared cache (a proxy, a CDN) never: what one
+        # signed-in person fetched must not be handed to the next caller. Token-free: no-store, as always.
+        # Cross-Origin-Resource-Policy: another site's page can't embed it (the cookie is SameSite=Lax, which
+        # already keeps it off such a request; this also covers token-free mode, where no cookie is needed).
+        headers = {"Cross-Origin-Resource-Policy": "same-origin"}
+        if auth.auth is not None and auth.auth.via in ("session", "token"):
+            return self._send(200, f.read_bytes(), "image/jpeg", headers={**headers, "Vary": "Cookie, Authorization"},
+                              cache="private, max-age=3600")
+        self._send(200, f.read_bytes(), "image/jpeg", headers=headers)
+
+    def do_HEAD(self):
+        """v1 only (TKT-319): a HEAD is the GET of the same path through the same pipeline, once (route, limits,
+        authentication, scope, handler; counted as a read like a GET, so it gets around nothing), answered
+        without the body. Monitors and proxies probe with HEAD (HAProxy's httpchk does by default). The frozen
+        legacy /api and the static files answer as before HEAD existed: 501, before any work."""
+        if is_v1(urlparse(self.path).path):
+            return self._serve(self._v1, "GET", True)
+        self.send_error(501, f"Unsupported method ({self.command!r})")
 
     def do_POST(self):
         self._serve(self._v1 if is_v1(urlparse(self.path).path) else self._api, "POST")
@@ -3275,8 +3610,9 @@ def config_warnings():
         found.append(f"the database is inside a synced folder ({synced}): a sync client copying a live WAL "
                      "database can corrupt it (ADR-0002). Keep the database on a local disk and point "
                      "LESTO_MIRROR_DIR at the synced folder instead")
-    if (env("PUBLIC_URL") or "").strip() and PUBLIC_URL is None:
-        found.append("LESTO_PUBLIC_URL is not an http(s) URL; Telegram messages go out without the board link")
+    if PUBLIC_KIND == publicurl.UNREADABLE:
+        found.append("LESTO_PUBLIC_URL is not an http(s) URL; Telegram messages go out without the board link, and "
+                     "a login or a token is required as for a public address (TKT-296)")
     if AUTH_SETTING_PROBLEM:
         found.append(AUTH_SETTING_PROBLEM)
     if AUTH_SETTING == "none" and (EXPOSED or REQUIRE_TOKEN):
@@ -3285,7 +3621,174 @@ def config_warnings():
     if TRUSTED_PROXIES_UNREADABLE:
         found.append("LESTO_TRUSTED_PROXIES: not an address or a network, ignored: "
                      + ", ".join(TRUSTED_PROXIES_UNREADABLE))
-    return found + ([mode_warning] if mode_warning else [])
+    found.extend(RATE_LIMIT_PROBLEMS)
+    if UMASK_PROBLEM:
+        found.append(UMASK_PROBLEM)
+    if LOGIN_ALLOW_UNREADABLE:
+        found.append("LESTO_LOGIN_ALLOW: not an address or a network, ignored: " + ", ".join(LOGIN_ALLOW_UNREADABLE))
+    if any(net.prefixlen == 0 for net in LOGIN_ALLOW):
+        found.append("LESTO_LOGIN_ALLOW covers every address, so nothing slows password guessing at one username "
+                     "from many addresses and no address is blocked for its failed logins; list only your own "
+                     "networks")
+    return found + ([mode_warning] if mode_warning else []) + public_warnings()
+
+
+INSECURE_PUBLIC_URL, BROAD_TRUSTED_PROXIES = "insecure_public_url", "broad_trusted_proxies"
+PROXIED_REFUSED = "proxied_requests_refused"
+
+
+def proxied_findings():
+    """TKT-328: token-free mode refused a request in the last hour because it came through a proxy. Not known at
+    startup (nothing then can see a proxy), so it is in health only, never in the startup lines."""
+    recent = PROXIED_LOG.recent()
+    if recent is None:
+        return []
+    signal, host = recent
+    return [(PROXIED_REFUSED,
+             f"A request that came through a proxy ({signal}, Host {host}) was answered 401 in the last hour: "
+             "this board has no user accounts, and without them only programs on this machine and devices behind "
+             "`tailscale serve` are let in. If a reverse proxy is in front of it, set LESTO_PUBLIC_URL to the "
+             "address people open and make the first admin (`lesto user add NAME --admin --local`)")]
+
+
+SETTINGS_FILE_MISSING = "settings_file_missing"
+
+
+def missing_config_findings():
+    """TKT-340: (code, sentence for health, line for the log) when the settings file LESTO_CONFIG_FILE names is
+    not there and accounts are required because of it. The health sentence has no path (as data_dir_findings)."""
+    if not ACCOUNTS_FOR_MISSING_CONFIG:
+        return []
+    return [(SETTINGS_FILE_MISSING,
+             "The settings file this service was started with does not exist: accounts are required until "
+             "`sudo lesto setup` has written one (server.log names the file)",
+             f"no settings file at {CONFIG_FILE}: accounts are required until `sudo lesto setup` has written one")]
+
+
+DATA_DIR_OPEN = "data_dir_open"
+
+# TKT-329: what the server creates is private to the account that runs it. Under the usual umask 022 a pipx or
+# checkout install made the data dir 0755 and the database and its snapshots 0644, so another user of the machine
+# could read the password and session hashes in them. main() and the terminal commands set this umask before they
+# create anything. LESTO_UMASK (octal, e.g. 027 to let the group read) replaces the default; the packaged unit's
+# UMask=0077 is the same value. Files and folders that already exist are never chmod'ed: they are the operator's.
+PRIVATE_UMASK = 0o077
+
+
+def parse_umask(value):
+    """(umask, problem) for LESTO_UMASK: one to four octal digits, at most 0777. Unset or blank is the private
+    default; anything unreadable is the default too, with a sentence for the startup warnings."""
+    text = (value or "").strip()
+    if not text:
+        return PRIVATE_UMASK, None
+    if re.fullmatch(r"[0-7]{1,4}", text) and int(text, 8) <= 0o777:
+        return int(text, 8), None
+    return PRIVATE_UMASK, (f"LESTO_UMASK is not an octal mode mask such as 077 or 027 (found {text[:12]!r}); "
+                           "using 077")
+
+
+UMASK, UMASK_PROBLEM = parse_umask(env("UMASK"))
+
+
+def set_umask():
+    """The process umask for everything created from here on: the data dir, lesto.db, its -wal and -shm,
+    snapshots, exports, state.json, the lock file, the mirror's copies. First thing in main() and in the terminal
+    commands, before any of them exists. server.log is the exception: 0640 by fchmod (open_log_file, TKT-323)."""
+    os.umask(UMASK)
+
+
+def data_dir_findings():
+    """(code, sentence for health, line for the log) for each data folder that exists and lets in more than the
+    umask in effect would have given it: any group or other permission bit under the default 077. The folder is
+    left as it is; the answer is the operator's `chmod`. A packaged install's data dir is 0750 for the service's
+    own group by design (lesto/layout.py data_mode; its settings file is outside the data dir), so there only
+    the bits for others count. Looked at on every call: the warning goes when the folder is closed, no restart.
+    The health sentence has no path (health is served to every allowed host, TKT-55); the log line has it."""
+    if os.name == "nt":
+        return []
+    packaged = CONFIG_FILE.parent.resolve() != DATA_DIR.resolve()
+    found = []
+    for folder in dict.fromkeys((DATA_DIR, LOCK_DIR)):
+        try:
+            mode = stat.S_IMODE(os.stat(folder).st_mode)
+        except OSError:
+            continue  # not there yet: the server creates it, private
+        too_open = mode & UMASK & (0o007 if packaged else 0o077)
+        if not too_open:
+            continue
+        want = mode & ~too_open
+        who = "other users of this machine" if too_open & 0o007 else "its group"
+        found.append((DATA_DIR_OPEN,
+                      f"The data folder can be opened by {who} (mode {mode:04o}); the database and its snapshots "
+                      f"hold password and session hashes. {NAME} never changes a folder it did not create: run "
+                      f"chmod {want:03o} on it (server.log names the folder)",
+                      f"the data folder {folder} can be opened by {who} (mode {mode:04o}); the database and its "
+                      f"snapshots in it hold password and session hashes. {NAME} never changes a folder it did not "
+                      f"create. Run: chmod {want:03o} {shlex.quote(str(folder))}"))
+    return found
+
+
+def health_findings():
+    """(code, sentence) for health's `warnings` and `warning_codes`: how the server is reached (public_findings),
+    who can open its data folder (data_dir_findings, TKT-329) and a proxied request that token-free mode refused
+    in the last hour (proxied_findings, TKT-328), and a settings file that is missing (missing_config_findings,
+    TKT-340)."""
+    return (public_findings() + [(code, text) for code, text, _ in data_dir_findings() + missing_config_findings()]
+            + proxied_findings())
+# TKT-330: LESTO_TEST_SEAMS=1 turns on what only the test suite may use (a weak password hash with
+# LESTO_TEST_FAST_HASH=1, extra migration revisions, short lock timeouts). The server still starts, so the suite
+# runs, but it says so: one WARNING at startup and this code in health.
+TEST_SEAMS_CODE = "test_seams"
+TEST_SEAMS_ON = os.environ.get(migrations.TEST_SEAMS_VAR) == "1"
+TEST_SEAMS_WARNING = (f"{migrations.TEST_SEAMS_VAR} is set: test-only behaviour is on; never set it on a real "
+                      "instance")
+
+
+def public_findings():
+    """What is wrong with how this server is reached (TKT-296), as (code, sentence) pairs computed from the
+    settings alone. `insecure_public_url` (TKT-258, ADR-0017 §4): people reach the board over a network and no
+    https LESTO_PUBLIC_URL says so, so the session cookie has neither Secure nor the __Host- prefix (a sibling
+    host can plant one) and passwords cross the network in the clear. X-Forwarded-Proto is never trusted for
+    this: the setting is the only word on it. The server starts all the same; plain LAN use is legitimate."""
+    found = []
+    if PUBLIC_URL and PUBLIC_KIND != publicurl.LOOPBACK and not secure_cookies():
+        found.append((INSECURE_PUBLIC_URL,
+                      f"LESTO_PUBLIC_URL ({PUBLIC_URL}) is not https: passwords, session cookies and API tokens "
+                      "cross the network unencrypted. Put TLS in front (a reverse proxy or Tailscale serve) and "
+                      "set LESTO_PUBLIC_URL=https://..."))
+    elif EXPOSED and not secure_cookies():
+        what = ("is not set" if not PUBLIC_URL_RAW else
+                "names this machine only" if PUBLIC_URL else "is not an http(s) URL")
+        found.append((INSECURE_PUBLIC_URL,
+                      f"{NAME} listens on {HOST or '*'}, which is reachable from the network, and LESTO_PUBLIC_URL "
+                      f"{what}. Set it to the https address people open, so the session cookie is Secure and "
+                      "that name is the one answered"))
+    broad = publicurl.broad_proxies(TRUSTED_PROXIES)
+    if broad:
+        found.append((BROAD_TRUSTED_PROXIES,
+                      "LESTO_TRUSTED_PROXIES trusts " + ", ".join(broad) + ": wider than a /24 (IPv6: a /64). "
+                      "Every address in it can name any client address in X-Forwarded-For, which defeats the "
+                      "login throttle. Name the proxy's own address"))
+    if TEST_SEAMS_ON:  # not about how the server is reached, but reported the same way (TKT-330)
+        found.append((TEST_SEAMS_CODE, TEST_SEAMS_WARNING))
+    return found
+
+
+def public_warnings():
+    """The sentences of public_findings(): logged at startup and shown on the board through health's `warnings`."""
+    return [text for _, text in public_findings()]
+
+
+def access_line():
+    """The startup report (TKT-296): how this server is reached and whom it trusts, in one line."""
+    if PUBLIC_URL:
+        public = f"{PUBLIC_URL} ({PUBLIC_URL_PARTS[1]}, {PUBLIC_KIND})"
+    else:
+        public = "unreadable (treated as public)" if PUBLIC_KIND == publicurl.UNREADABLE else "not set"
+    auth = ("accounts (a login or a token)" if TOKENS_REQUIRED else
+            "none until the first user exists (token-free on loopback)")
+    return (f"access: public URL {public}; bind {HOST or '*'}:{PORT}; auth {auth}; allowed hosts "
+            f"{', '.join(sorted(ALLOWED_HOSTS))}; trusted proxies {', '.join(map(str, TRUSTED_PROXIES)) or 'none'}")
 
 
 # Folders that sync clients own (TKT-64). Only for the warning above: nothing defaults to, prefers or treats any of
@@ -3360,26 +3863,66 @@ def client_setting_line(host, port):
     return f"clients: export LESTO_URL={client_url(host, port)}"
 
 
+def install_kind():
+    """lesto.layout's name for this install: checkout, zip, venv or other. Only the wording of a hint hangs on it,
+    so a failure to tell is "other", never an error at startup."""
+    try:
+        return layout.detect().kind
+    except Exception:
+        return "other"
+
+
+def restart_command():
+    """What restarts this install's service, for the "already running" hints (TKT-334): bin/restart exists only in
+    a checkout; a packaged install (the zip, or pip in a venv) has `lesto service`. None when neither is known to
+    apply (the system Python): the hint then names no command."""
+    return {"checkout": "bin/restart", "zip": "sudo lesto service restart",
+            "venv": "sudo lesto service restart"}.get(install_kind())
+
+
+def restarts_it():
+    """" (<command> restarts it)" for the terminal hints. A venv is also what pipx makes, which is nobody's
+    service, so a packaged install says "the service"."""
+    command = restart_command()
+    if command is None:
+        return ""
+    return f" ({command} restarts it)" if command == "bin/restart" else f" ({command} restarts the service)"
+
+
 def busy_port_hint(e):
-    """The busy-port line for a terminal (TKT-177). The common case is this checkout's own Lesto, already running;
+    """The busy-port line for a terminal (TKT-177). The common case is this install's own Lesto, already running;
     a second instance needs its own port *and* its own data dir, or it would stop at the instance lock."""
     alt = 7788 if PORT != 7788 else 7789
+    start = "bin/start" if install_kind() == "checkout" else "lesto serve"
     return (f"cannot listen on {HOST}:{PORT} ({e.strerror}). If that's this {NAME}, it is already running at "
-            f"{client_url(HOST, PORT)} (bin/restart restarts it). To run a second instance beside it: "
-            f"LESTO_PORT={alt} LESTO_DATA_DIR=/some/other/dir bin/start, then export "
+            f"{client_url(HOST, PORT)}{restarts_it()}. To run a second instance beside it: "
+            f"LESTO_PORT={alt} LESTO_DATA_DIR=/some/other/dir {start}, then export "
             f"LESTO_URL={client_url(HOST, alt)} for the CLI and MCP. Exiting now.")
+
+
+def busy_port_service_line(e):
+    """The busy-port line of a server that a service manager started (no terminal). It is written before the
+    60 s wait, and before the database is touched."""
+    command = restart_command()
+    how = ("Use bin/restart, not install-service, to restart." if command == "bin/restart"
+           else f"Use `{command}` to restart the service." if command else "Stop the other process first.")
+    return (f"cannot listen on {HOST}:{PORT} ({e.strerror}); another {NAME} instance is probably running. {how} "
+            "Exiting in 60s.")
 
 
 def instance_lock_hint():
     """The instance-lock refusal for a terminal (TKT-177): this data dir's server is already running."""
     return (f"another {NAME} server is using {LOCK_DIR} ({INSTANCE_LOCK.name} is locked): this data dir's {NAME} "
-            f"is already running (bin/restart restarts it). To run a second instance beside it, give it its own "
+            f"is already running{restarts_it()}. To run a second instance beside it, give it its own "
             f"LESTO_DATA_DIR and LESTO_PORT. Touching nothing. Exiting now.")
 
 
 def main():
     """The startup order of ADR-0010 §4 (extends ADR-0003): config checks, bind, instance lock, integrity check
     and auto-restore, schema (adopt, compare, pre-flight, pre-migrate snapshot, upgrade), then serve."""
+    # The umask before anything is created (TKT-329): 077 unless LESTO_UMASK says otherwise. It creates and
+    # reads nothing, so the order below is unchanged.
+    set_umask()
     # 0. Service mode: the server's own log file (TKT-314). Before every other step, so each line of this start,
     # refusals included, is in server.log as before; it opens nothing but the log, and the order below is unchanged.
     open_own_log()
@@ -3396,6 +3939,10 @@ def main():
         log(f"{inside}. Exiting in {FAILURE_BACKOFF:g}s.")
         time.sleep(FAILURE_BACKOFF)
         return 2
+    if PUBLIC_NAME_REFUSAL:  # TKT-296: a public name without accounts would hand the board to any visitor
+        log(f"{PUBLIC_NAME_REFUSAL}. Exiting in {FAILURE_BACKOFF:g}s.")
+        time.sleep(FAILURE_BACKOFF)
+        return 2
     telegram_problem = load_telegram_settings()
     if telegram_problem:  # TKT-231: an exposed or unusable bot token file is refused like the password file
         log(f"{telegram_problem}. Exiting in {FAILURE_BACKOFF:g}s.")
@@ -3403,6 +3950,10 @@ def main():
         return 2
     for warning in config_warnings():
         log(f"WARNING: {warning}")
+    for _, _, line in data_dir_findings():  # TKT-329: an existing data folder others can open; never chmod'ed
+        log(f"WARNING: {line}")
+    for _, _, line in missing_config_findings():  # TKT-340: the service's settings file is not there
+        log(f"WARNING: {line}")
     if not migrations.sqlite_ok():
         need = ".".join(map(str, migrations.SQLITE_MIN))
         log(f"SQLite {sqlite3.sqlite_version} is too old; {NAME} needs {need} or newer. Exiting in "
@@ -3416,8 +3967,7 @@ def main():
         if started_from_terminal():  # TKT-177: a person at a terminal gets the answer now, not in 60 s
             log(busy_port_hint(e))
             return 1
-        log(f"cannot listen on {HOST}:{PORT} ({e.strerror}); another {NAME} instance is probably "
-            "running. Use bin/restart, not install-service, to restart. Exiting in 60s.")
+        log(busy_port_service_line(e))
         time.sleep(60)  # TKT-5: launchd/systemd restart us; don't crash-loop every 5s
         return 1
     # 3. One server per data dir, then the legacy rename and the integrity check (inside init_db).
@@ -3436,6 +3986,7 @@ def main():
         if not secure_cookies():
             log(PLAIN_HTTP_WARNING)
     log(auth_mode_line())
+    log(access_line())
     threading.Thread(target=token_use_loop, daemon=True, name="lesto-token-uses").start()
     if EXTERNAL_DB:  # PostgreSQL (TKT-121): connect, check, lease and migrate after the bind, while serving 503s
         return serve_external(httpd, lock)
@@ -3484,6 +4035,7 @@ def main():
 def db_main(argv):
     """`lesto db current|history|upgrade [--sql]|stamp`, on this instance's database (LESTO_DB, the data dir and
     config.env, exactly as the server finds it). Exit 0: done or nothing to do; 1: failed; 2: refused."""
+    set_umask()  # TKT-329: a snapshot, a restored database or a new data dir is private, as the server's
     import argparse
     if argv[:1] == ["copy"]:  # its own --from/--to, not this instance's database or config (TKT-124)
         from lesto.storage import dbcopy
@@ -3664,6 +4216,7 @@ def token_main(argv):
     credentials, i.e. the server's own trust. It works while the server runs (one short write transaction; WAL and
     busy_timeout on SQLite, MVCC on PostgreSQL) and never migrates: the schema must be at head. The secret goes to
     stdout once and nowhere else; nothing is logged. Exit 0: done; 1: failed; 2: refused."""
+    set_umask()  # TKT-329: a snapshot, a restored database or a new data dir is private, as the server's
     import argparse
     p = argparse.ArgumentParser(prog="lesto token", description=(
         f"API tokens written directly into {NAME}'s database (--local), for the first admin token when the server "
@@ -3677,7 +4230,9 @@ def token_main(argv):
     cr.add_argument("--as", dest="actor", metavar="NAME", help="recorded as the creating agent")
     cr.add_argument("--user", metavar="USERNAME", help="the token acts as this user, never with more than the "
                     "user's role allows (default: a service token whose principal is its name)")
-    sub.add_parser("list", help="the tokens (never their secrets)")
+    ls = sub.add_parser("list", help="the tokens (never their secrets)")
+    ls.add_argument("--json", action="store_true", help="one JSON array, for a program: id, name, scope, state "
+                    "(live, expired or revoked), created_at, expires_at, revoked_at, last_used_at")
     rv = sub.add_parser("revoke", help="revoke a token by id (effective on its next request)")
     rv.add_argument("id", type=int)
     for sp in sub.choices.values():
@@ -3715,24 +4270,40 @@ def token_main(argv):
         if a.cmd == "create":
             secret = api_v1.new_secret()
             with STORE.write(ctx) as tx:
-                owner = accounts.find_user(tx, a.user)["id"] if a.user else None
-                if owner is None:
-                    accounts.check_token_name_free(tx, name)  # one namespace of principals (ADR-0017)
+                owner = accounts.find_user(tx, a.user) if a.user else None
+                if owner is None:  # one namespace of principals (ADR-0017): not a reserved name, not a username
+                    accounts.check_service_token_name(name)
+                    accounts.check_token_name_free(tx, name)
                 tid = tx.tokens.create(name, api_v1.token_hash(secret), a.scope, ctx.principal, now(), expires,
-                                       ctx.agent, user_id=owner)
+                                       ctx.agent, user_id=owner["id"] if owner else None)
+                accounts.record_token_created(tx, next(r for r in tx.tokens.list() if r["id"] == tid),
+                                              owner["username"] if owner else None, now())
             print(f"created token {tid} '{name}' ({a.scope}) in {DB_CONFIG.describe() if EXTERNAL_DB else DB_PATH}. "
                   "The secret is shown only now; keep it in LESTO_TOKEN:", file=sys.stderr)
             print(secret)
         elif a.cmd == "list":
             with STORE.read(ctx) as tx:
                 rows = tx.tokens.list()
+            at = datetime.now(timezone.utc)
+
+            def state_of(r):  # one rule for the table and for --json: the server's own (api_v1.token_live)
+                return "revoked" if r["revoked_at"] else "live" if api_v1.token_live(r, at) else "expired"
+            if a.json:  # for install.sh (TKT-336): a name can hold anything, so a program never reads the table
+                print(json.dumps([{"id": r["id"], "name": r["name"], "scope": r["scope"], "state": state_of(r),
+                                   "created_at": r["created_at"], "expires_at": r["expires_at"],
+                                   "revoked_at": r["revoked_at"], "last_used_at": r["last_used_at"]}
+                                  for r in rows], default=str))
+                return 0
             for r in rows:
-                state = "revoked" if r["revoked_at"] else "live"
+                state = state_of(r)
                 print(f"{r['id']:>4}  {r['name']:<24} {r['scope']:<6} {state:<8} created {r['created_at']}  "
                       f"last used {r['last_used_at'] or '-'}  expires {r['expires_at'] or 'never'}")
         else:
             with STORE.write(ctx) as tx:
-                done = tx.tokens.revoke(a.id, now())
+                row = next((r for r in tx.tokens.list() if r["id"] == a.id), None)
+                done = row is not None and tx.tokens.revoke(a.id, now())
+                if done:
+                    accounts.record_token_revoked(tx, row, api_v1.token_owners(tx).get(a.id), now())
             if not done:
                 print(f"error: no live token with id {a.id}", file=sys.stderr)
                 return 1
@@ -3757,6 +4328,7 @@ def user_main(argv):
     the server runs and never migrates. A password is asked for twice at the terminal, or read from the first line
     of standard input with --password-stdin; it is never an argument, never printed and never logged.
     Exit 0: done; 1: failed; 2: refused."""
+    set_umask()  # TKT-329: a snapshot, a restored database or a new data dir is private, as the server's
     import argparse
     import getpass
     p = argparse.ArgumentParser(prog="lesto user", description=(
@@ -3774,6 +4346,8 @@ def user_main(argv):
     ad.add_argument("--display-name", default="", metavar="NAME")
     pw = sub.add_parser("passwd", help="set a user's password; ends their sessions")
     pw.add_argument("username")
+    pw.add_argument("--revoke-tokens", action="store_true",
+                    help="also revoke the user's API tokens, in the same step (after a suspected leak)")
     for sp in (ad, pw):
         sp.add_argument("--password-stdin", action="store_true",
                         help="read the password from the first line of standard input instead of asking")
@@ -3837,10 +4411,14 @@ def user_main(argv):
             else:
                 user = accounts.find_user(tx, a.username)
                 if a.cmd == "passwd":
-                    accounts.set_password(tx, user, password_hash, now(), must_change=a.must_change)
-                    done = f"password of '{user['username']}' changed; their sessions ended"
+                    revoked = accounts.set_password(tx, user, password_hash, now(), must_change=a.must_change,
+                                                    revoke_tokens=a.revoke_tokens)
+                    done = f"password of '{user['username']}' changed; their sessions ended" + (
+                        f" and {revoked} token(s) were revoked" if a.revoke_tokens else
+                        "; their tokens still work (--revoke-tokens revokes them too)")
                 else:
-                    accounts.set_disabled(tx, user, a.cmd == "disable", now())
+                    changes = accounts.set_disabled(tx, user, a.cmd == "disable", now())
+                    accounts.record_user_updated(tx, tx.users.by_id(user["id"]), changes, now())
                     done = (f"disabled '{user['username']}'; their sessions ended and their tokens stop working"
                             if a.cmd == "disable" else f"enabled '{user['username']}'")
         if made:
@@ -3866,6 +4444,7 @@ def restore_main(argv):
     """`lesto restore [SNAPSHOT]` (TKT-174): list the snapshots, or put one back as this instance's SQLite database
     (LESTO_DB, the data dir and config.env, exactly as the server finds them). The work is lesto/storage/restore.py,
     stdlib only; the server must be stopped. Exit 0: done or listed; 1: failed; 2: refused."""
+    set_umask()  # TKT-329: a snapshot, a restored database or a new data dir is private, as the server's
     from lesto.storage import restore
     if CONFIG_PROBLEM:
         print(f"refusing: database configuration: {_scrub(CONFIG_PROBLEM)}", file=sys.stderr)
@@ -3894,6 +4473,7 @@ def snapshot_main(argv):
     database into its snapshot folder (LESTO_DB, the data dir and config.env, exactly as the server finds them).
     The work is lesto/storage/snapshot.py, stdlib only; the server must be stopped. A server database has no file
     to copy: exit 0 with a note, the operator takes their own (ADR-0010 §6). Exit 0: done; 1: failed; 2: refused."""
+    set_umask()  # TKT-329: a snapshot, a restored database or a new data dir is private, as the server's
     from lesto.storage import snapshot
     if CONFIG_PROBLEM:
         print(f"refusing: database configuration: {_scrub(CONFIG_PROBLEM)}", file=sys.stderr)

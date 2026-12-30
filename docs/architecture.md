@@ -63,13 +63,14 @@ pipeline and what the two share; v1's own order is [ADR-0009](adr/0009-public-ap
 
 1. **Request checks** (`Handler._refused`, TKT-51). Every request, page or API, must carry a `Host`
    on the allow-list (`host_allowed`, built once at import by `_allowed_host_names`: loopback names,
-   this machine's hostname, `LESTO_HOST`, plus `LESTO_ALLOWED_HOSTS`, default `*.ts.net`). This
+   this machine's hostname, `LESTO_HOST`, the host of `LESTO_PUBLIC_URL`, plus `LESTO_ALLOWED_HOSTS`, default `*.ts.net`
+   or nothing with a public `LESTO_PUBLIC_URL`). This
    blocks DNS rebinding. Non-GET requests also need `Content-Type: application/json` (else 415), and
    an `Origin` header, if present, must pass the same allow-list (else 403). This blocks CSRF from
    other sites. Then comes **authentication**, `lesto/api/v1.py:authenticate()`, shared by both APIs
    ([ADR-0017](adr/0017-user-accounts-sessions-and-roles.md) §6): an `Authorization: Bearer` token is always checked;
-   else the session cookie; else, on a loopback bind with no user account and neither `LESTO_AUTH=accounts` nor
-   `LESTO_REQUIRE_TOKEN=1`, the caller is `local` with admin scope (token-free mode); else it is anonymous and every
+   else the session cookie; else, on a loopback bind with no user account, no public `LESTO_PUBLIC_URL` (TKT-296) and neither
+   `LESTO_AUTH=accounts` nor `LESTO_REQUIRE_TOKEN=1`, the caller is `local` with admin scope (token-free mode), unless the request looks proxied (a forwarding header or HTTP/1.0, and not `tailscale serve`'s `*.ts.net` Host; TKT-328); else it is anonymous and every
    route that needs a scope answers 401. Each route declares a scope (`read` ⊂ `write` ⊂ `admin`); a user's role
    (`viewer`, `member`, `admin`) is that scope. A cookie-authenticated write must also be same-origin.
    Every response, errors included, also carries security headers (`Handler.end_headers` →
@@ -111,6 +112,8 @@ Legacy handlers have one signature, `fn(ctx, tx, q, body, *path_groups)`, and re
   service token's name, `local` in token-free mode), the client's `actor` as `agent`, the request id, the scope and
   how the request was authenticated (`ctx.auth`).
   The account rules (password hashing, usernames, the login throttle) are `lesto/accounts.py`, stdlib only.
+  The API rate limits (TKT-111) are `lesto/ratelimit.py`, stdlib only and in memory: both pipelines ask it for
+  the client address before `authenticate()` and for the principal after it, and answer `429` + `Retry-After`.
   Each legacy route's scope is in `LEGACY_SCOPES`.
 - `tx.<repo>` are the SQLAlchemy Core repositories in `lesto/storage/repos/`.
 - `server.py` contains no SQL and doesn't import SQLAlchemy; an `ast` lint enforces both.
@@ -272,7 +275,8 @@ server rotates it at 5 MB, keeping 5, by renaming and `dup2`-ing a fresh file on
 only rotates when fd 1 really is that file. Under the installer's systemd unit stdout is the journal, and the
 server opens the file itself (`open_own_log`, step 0 of `main`, before the configuration checks, the bind and the
 lock): only when `LESTO_LOG_FILE` is set and fd 1 is not already that file, with `O_NOFOLLOW`, regular files only,
-mode 0640 less the umask. Rotation re-creates the file with the same open. If it fails, one line on stderr (the
+mode 0640 for a file it creates, set with `fchmod` so the unit's `UMask=0077` does not narrow it (TKT-323); a file
+already there keeps its mode. Rotation re-creates the file with the same open. If it fails, one line on stderr (the
 journal) and logging stays there; the server starts all the same (TKT-314, ADR-0013 §4 addendum). No root process
 opens a name in the log folder, which the service account owns.
 
@@ -388,7 +392,9 @@ ones this page mentions:
 | `LESTO_DB`, `LESTO_DATABASE_URL`, `LESTO_DATA_DIR` | `data/lesto.db` | the SQLite file or PostgreSQL URL; the data dir holds `config.env`, logs and snapshots |
 | `LESTO_AUTH`, `LESTO_REQUIRE_TOKEN` | unset, off | the auth mode (section 2) |
 | `LESTO_SESSION_IDLE_DAYS`, `LESTO_SESSION_MAX_DAYS` | 14, 90 | login sessions |
-| `LESTO_TRUSTED_PROXIES` | loopback | whose `X-Forwarded-For` the login throttle believes |
+| `LESTO_TRUSTED_PROXIES` | loopback | whose `X-Forwarded-For` the login throttle and the rate limit believe |
+| `LESTO_RATE_READ`, `LESTO_RATE_WRITE`, `LESTO_RATE_ADDR`, `LESTO_RATE_LIMIT` | 1200, 300, 6000, on | `RATE_LIMITER` (`lesto/ratelimit.py`), requests a minute |
+| `LESTO_LOGIN_ALLOW` | none | addresses that skip the login throttle's per-username slow lane and its per-address limit (TKT-294, TKT-325) |
 | `LESTO_MAX_CONNECTIONS`, `LESTO_REQUEST_TIMEOUT_SECONDS` | 100, 30 | `BoundedServer`, `Handler.timeout` |
 | `LESTO_BACKUP_DIR` | `<db dir>/backups` | snapshots |
 | `LESTO_BACKUP_MINUTES` / `LESTO_BACKUP_SECONDS` | 10 min | `backup_loop` interval |
@@ -398,6 +404,7 @@ ones this page mentions:
 | `LESTO_ALLOWED_HOSTS` | `*.ts.net` | `_allowed_host_names` |
 | `LESTO_LOG_FILE`, `LESTO_LOG_MAX_BYTES`, `LESTO_LOG_KEEP` | `<db dir>/logs/server.log`, 5 MB, 5 | log rotation |
 | `LESTO_LOG` | off | per-request access log (`Handler.log_message`) |
+| `LESTO_UMASK` | `077` | `set_umask`, first in `main` and the terminal commands; `data_dir_findings` reports an existing data dir that is wider (TKT-329) |
 | `LESTO_URL`, `LESTO_ACTOR` | `http://127.0.0.1:7777`, `claude` (MCP) / `$USER` (CLI) | clients |
 | `LESTO_MCP_SUMMARY_OVER` | 40 | MCP `get_board` |
 | `LESTO_TELEGRAM_TOKEN_FILE`, `LESTO_PUBLIC_URL`, `LESTO_NOTIFY_POLL_SECONDS` | unset, unset, 5 | the notifier (`load_telegram_settings`, `start_notifier`); `LESTO_TELEGRAM_API_BASE` exists for tests only and accepts nothing but `http://127.0.0.1:<port>` |
@@ -423,8 +430,9 @@ system unit or daemon under its own account.
 before binding: a non-loopback `LESTO_HOST` is refused (exit 2) unless `LESTO_ALLOW_REMOTE=1`, which
 logs a loud warning, sets `exposed: true` in `/api/health` and always requires a login or a token. Lesto does not
 terminate TLS. Remote access is Tailscale Serve (`bin/remote-access`, `*.ts.net` is on the default Host allow-list)
-or a TLS reverse proxy, both proxying to loopback ([operating.md](operating.md#7-remote-access)). It is not meant for
-the open internet ([SECURITY.md](../SECURITY.md#threat-model)).
+or a TLS reverse proxy, both proxying to loopback ([operating.md](operating.md#7-remote-access)). A checkout, `lesto serve` or a pipx
+install is not meant for the open internet; a service install with accounts behind a TLS proxy is supported on a
+public address for a small team ([SECURITY.md](../SECURITY.md#threat-model)).
 
 **One instance per database.** Two servers on copies of the same data split the tickets; two writers of one mirror
 folder are refused by the mirror owner record (TKT-113).

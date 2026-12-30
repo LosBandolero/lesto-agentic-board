@@ -17,7 +17,7 @@ These are all 26 routes in `server.py` `ROUTES`.
 | Legacy route | v1 operation | Change for clients |
 |---|---|---|
 | `GET /api/meta` | `getMeta` `GET /api/v1/meta` | `version` → `server_version`. `photos`, `stuck_days`, `statuses` and `status_labels` move into `ui` (unstable). Adds `api_version`, `status_kinds`, `scopes`. |
-| `GET /api/health` | `getHealth` `GET /api/v1/health` | Without a token: `ok`, `version`, `build`. `exposed`, `backups` and `database` need `read` (token-free mode is admin). |
+| `GET /api/health` | `getHealth` `GET /api/v1/health` | Without a token: `ok`, `version`, `build`. `exposed`, `backups`, `database` and `warnings` need `read` (token-free mode is admin). |
 | `GET /api/backups` | `listBackups` `GET /api/v1/backups` | Paginated. Items add `created_at`. |
 | `POST /api/backups` | `createBackup` `POST /api/v1/backups` | 201 with `{file, bytes, created_at}`, not `{backup}`. |
 | `GET /api/export` | `exportAll` `GET /api/v1/export` | v1 serialisers: no internal ids. Adds `api_version` and `retired_project_keys`. Projects carry `releases`. |
@@ -116,7 +116,8 @@ server timestamp per project, so values saved in browsers before the switch stil
 | `token` `list` | none (v1 only) | `listTokens` | Admin; follows the cursor |
 | `token` `revoke` | none (v1 only) | `revokeToken` | Admin |
 | `token ... --local` | none | none | The bootstrap: writes the database directly, no HTTP |
-| `user add\|passwd\|disable\|enable\|list --local` | none | none | TKT-243: accounts written into the database directly, no HTTP (the first admin, a locked-out admin). Over HTTP the same is `createUser` / `updateUser` / `listUsers`, used by the board, not by the CLI |
+| none | none | `listMyTokens`, `createMyToken`, `revokeMyToken`, `endMyOtherSessions`, `endUserSessions` | TKT-295: a user's own tokens and sessions, for the board (TKT-246). Not in the CLI or MCP: creating a token needs a login session, which neither has; `listTokens`' new `user` filter is not a CLI flag yet |
+| `user add\|passwd\|disable\|enable\|list --local` | none | none | TKT-243: accounts written into the database directly, no HTTP (the first admin, a locked-out admin; `passwd --revoke-tokens` is TKT-256, `revoke_tokens` in `updateUser`). Over HTTP the same is `createUser` / `updateUser` / `listUsers`, used by the board, not by the CLI |
 | `person` `add` | none (v1 only) | `createPerson` | TKT-231. Admin. `--chat`, repeatable `--alias` and `--project` |
 | `person` `list` | none (v1 only) | `listPeople` | Admin; follows the cursor |
 | `person` `rm` | none (v1 only) | `deletePerson` | Admin; the name is one percent-encoded path segment |

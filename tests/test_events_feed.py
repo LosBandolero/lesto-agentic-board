@@ -122,7 +122,7 @@ class Feed(FeedCase):
         e = items[1]
         self.assertEqual(set(e), {"id", "type", "occurred_at", "project", "subject", "actor", "request_id", "data"})
         self.assertEqual((e["project"], e["subject"], e["actor"]),
-                         ("FA", {"type": "ticket", "key": "FA-1"}, {"principal": "local", "agent": "bot"}))
+                         ("FA", {"type": "ticket", "key": "FA-1"}, {"principal": "local", "agent": "bot", "display": "bot", "service": False}))
         self.assertRegex(e["occurred_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
         # no `after`: the feed starts at the oldest event
         first = self.events(limit=1)
@@ -314,7 +314,7 @@ class Backfill(unittest.TestCase):
         self.assertEqual([(e["type"], e["request_id"], e["data"].get("backfilled")) for e in items],
                          [("ticket.created", "backfill-h1", True), ("comment.created", "backfill-c1", True),
                           ("ticket.moved", items[2]["request_id"], None)])
-        self.assertEqual(items[0]["actor"], {"principal": None, "agent": "old-bot"})
+        self.assertEqual(items[0]["actor"], {"principal": None, "agent": "old-bot", "display": "old-bot", "service": False})
         self.assertEqual(items[0]["subject"], {"type": "ticket", "key": "OLD-1"})
         self.assertEqual(items[1]["data"]["comment"]["body"], "an old comment")
         self.assertEqual(items[0]["occurred_at"], ts)

@@ -235,7 +235,50 @@ class Discovery(V1Case):
         self.assertNotIn("version", meta)
         health = self.ok("GET", "/health")
         self.assertTrue(health["ok"])
-        self.assertEqual(set(health), {"ok", "version", "build", "exposed", "backups", "database"})  # local: admin
+        self.assertEqual(set(health), {"ok", "version", "build", "exposed", "backups", "database", "warnings", "warning_codes"})  # local: admin
+
+    def test_head_is_the_get_without_the_body(self):
+        """TKT-319: on /api and /api/v1 a HEAD has the status, the headers and the Content-Length of the GET of the
+        same path, errors included, and no body. (Limits and credentials: tests/test_ratelimit.py.)"""
+        self.ok("POST", "/projects", {"key": "HEADS", "name": "for HEAD"})
+        self.ok("POST", "/projects/HEADS/tickets", {"title": "one"})
+        for path in ("/api", V1 + "/openapi.json", V1 + "/meta", V1 + "/health", V1 + "/projects",
+                     V1 + "/projects/HEADS", V1 + "/tickets/HEADS-1", V1 + "/tickets?project=HEADS&limit=1",
+                     V1 + "/events?limit=1", V1 + "/tickets/HEADS-99", V1 + "/nope", V1 + "/projects?x=1",
+                     V1 + "/projects/HEADS/workflow"):
+            with self.subTest(path=path):
+                conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=15)
+                try:
+                    answers = []
+                    for method in ("GET", "HEAD"):   # both on one connection: a stray body would break the second
+                        conn.request(method, path)
+                        r = conn.getresponse()
+                        answers.append((r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()))
+                    conn.request("GET", path)
+                    after = conn.getresponse()
+                    self.assertEqual((after.status, len(after.read())), (answers[0][0], len(answers[0][2])),
+                                     "the connection is in step after the HEAD")
+                finally:
+                    conn.close()
+                (get_status, get_headers, get_body), (status, headers, body) = answers
+                self.assertEqual((status, body), (get_status, b""))
+                self.assertEqual(int(headers["content-length"]), len(get_body))
+                volatile = {"date", "request-id"}
+                self.assertEqual({k: v for k, v in headers.items() if k not in volatile},
+                                 {k: v for k, v in get_headers.items() if k not in volatile})
+                self.assertNotEqual(headers["request-id"], get_headers["request-id"])
+
+    def test_head_on_a_path_without_a_get_is_405_and_changes_nothing(self):
+        conn = http.client.HTTPConnection("127.0.0.1", self.srv.port, timeout=15)
+        self.addCleanup(conn.close)
+        before = self.ok("GET", "/projects")
+        for path in (V1 + "/session", V1 + "/tokens/1", V1 + "/me/tokens/1"):   # POST/DELETE, DELETE, DELETE
+            with self.subTest(path=path):
+                conn.request("HEAD", path)
+                r = conn.getresponse()
+                self.assertEqual((r.status, r.read()), (405, b""))
+                self.assertTrue(r.getheader("Allow"))
+        self.assertEqual(self.ok("GET", "/projects"), before)
 
     def test_every_response_carries_api_version_and_request_id(self):
         ids = set()
@@ -427,7 +470,7 @@ class Tickets(V1Case):
         self.assertEqual((t["title"], t["status"], t["status_kind"], t["parent"], t["blocked_by"], t["blocked"]),
                          ("child", "in_progress", "active", "TA-1", ["TA-1"], True))
         self.assertEqual(t["labels"], ["UI", "api"])
-        self.assertEqual(t["created_by"], {"principal": "local", "agent": "leo"})
+        self.assertEqual(t["created_by"], {"principal": "local", "agent": "leo", "display": "leo", "service": False})
         for leak in ("id", "project_id", "parent_id", "release_name", "comments", "history"):
             self.assertNotIn(leak, t)
         self.assertEqual(set(t), set(SPEC["components"]["schemas"]["Ticket"]["required"]))
@@ -472,7 +515,7 @@ class Tickets(V1Case):
         for i in range(5):
             st, h, c = self.v1("POST", "/tickets/TC-1/comments", {"body": f" c{i} ", "actor": "ann"}, expect=201)
             self.assertRegex(h["location"], r"^/api/v1/comments/\d+$")
-        self.assertEqual((c["body"], c["ticket"], c["author"]), ("c4", "TC-1", {"principal": "local", "agent": "ann"}))
+        self.assertEqual((c["body"], c["ticket"], c["author"]), ("c4", "TC-1", {"principal": "local", "agent": "ann", "display": "ann", "service": False}))
         self.err("POST", "/tickets/TC-1/comments", {"body": "  "}, field="body")
         self.err("POST", "/tickets/TC-1/comments", {"author": "legacy name"}, field="body", detail="required")
         bodies, cursor = [], None
@@ -486,7 +529,7 @@ class Tickets(V1Case):
         self.ok("PATCH", "/tickets/TC-1", {"status": "in_review", "parent": None, "assignee": "x", "actor": "b"})
         hist = self.ok("GET", "/tickets/TC-1/history")["items"]
         self.assertEqual([h["field"] for h in hist], ["created", "assignee", "status"])
-        self.assertEqual(hist[-1]["actor"], {"principal": "local", "agent": "b"})
+        self.assertEqual(hist[-1]["actor"], {"principal": "local", "agent": "b", "display": "b", "service": False})
         page = self.ok("GET", "/tickets/TC-1/history?limit=1")
         self.err("GET", f"/tickets/TC-2/history?limit=1&cursor={page['next_cursor']}", status=404)
         self.ticket("TC")

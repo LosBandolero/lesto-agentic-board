@@ -513,7 +513,9 @@ class Housekeeping(StoreCase):
             t = tx.tokens.by_hash("ab" * 32)
             self.assertEqual((t["id"], t["scope"], t["principal"], t["expires_at"], t["revoked_at"]),
                              (tid, "write", "ci", "2027-01-01T00:00:00Z", None))
-            self.assertNotIn("secret_hash", tx.tokens.list()[0])
+            listed = tx.tokens.list()[0]
+            self.assertNotIn("secret_hash", listed)
+            self.assertIsNone(listed["user_id"], "a service token; the list carries the owner's row id (TKT-320)")
             self.assertIsNone(tx.tokens.by_hash("ef" * 32))
         buf = LastUsedBuffer(interval=3600, clock=lambda: 0)
         buf.note(tid, at(50))
@@ -527,6 +529,86 @@ class Housekeeping(StoreCase):
             self.assertEqual(tx.tokens.by_hash("ab" * 32)["last_used_at"], at(50))
             self.assertTrue(tx.tokens.revoke(tid, at(60)))
             self.assertFalse(tx.tokens.revoke(tid, at(61)))
+
+    def _dead_token_rows(self):
+        """Two users and a service token. ann: ids in order L(ive) R(evoked) E(xpired) R L(expires later) R E R;
+        ben: two revoked; one revoked service token. Returns (ann, ben, {name: id})."""
+        ids = {}
+        with self.store.write(CTX) as tx:
+            ann, ben = (tx.users.create(n, "x", "member", TS) for n in ("ann", "ben"))
+            for i, (name, uid, expires, revoked) in enumerate((
+                    ("a-live", ann, None, None), ("a-rev1", ann, None, at(5)), ("a-exp1", ann, at(50), None),
+                    ("a-rev2", ann, at(900), at(6)), ("a-later", ann, at(101), None), ("a-rev3", ann, None, at(7)),
+                    ("a-exp2", ann, at(100), None), ("a-rev4", ann, None, at(8)),
+                    ("b-rev1", ben, None, at(5)), ("b-rev2", ben, None, at(5)), ("svc-rev", None, None, at(5)))):
+                ids[name] = tx.tokens.create(name, f"{i:064x}", "read", name, TS, expires_at=expires, user_id=uid)
+                if revoked:
+                    self.assertTrue(tx.tokens.revoke(ids[name], revoked))
+        return ann, ben, ids
+
+    def _token_names(self):
+        with self.store.read() as tx:
+            return [t["name"] for t in tx.tokens.list()]
+
+    def test_prune_dead_tokens_keeps_the_newest_dead_of_that_user_only(self):
+        """TKT-326: TokensRepo.prune_dead(). Dead = revoked, or expired at `at` (expires_at <= at, as the API's
+        _live() has it). Runs on the run's dialect."""
+        ann, ben, ids = self._dead_token_rows()
+        everything = self._token_names()
+        with self.store.write(CTX) as tx:
+            self.assertEqual(tx.tokens.prune_dead(ann, at(100), 6), 0, "ann has 6 dead rows: nothing beyond 6")
+            self.assertEqual(tx.tokens.prune_dead(None, at(100), 0), 0, "a service token is never pruned")
+            self.assertEqual(tx.tokens.prune_dead(ann + ben + 100, at(100), 0), 0, "no such user")
+        self.assertEqual(self._token_names(), everything)
+        with self.store.write(CTX) as tx:  # the oldest 4 dead go: a-rev1, a-exp1, a-rev2, a-rev3
+            self.assertEqual(tx.tokens.prune_dead(ann, at(100), 2), 4)
+        self.assertEqual(self._token_names(), ["a-live", "a-later", "a-exp2", "a-rev4", "b-rev1", "b-rev2", "svc-rev"])
+        with self.store.write(CTX) as tx:  # one second earlier a-exp2 (expires at 100) is still live
+            self.assertEqual(tx.tokens.prune_dead(ann, at(99), 0), 1)
+            self.assertEqual(tx.tokens.prune_dead(ann, at(99), 0), 0, "a second call finds nothing")
+        self.assertEqual(self._token_names(), ["a-live", "a-later", "a-exp2", "b-rev1", "b-rev2", "svc-rev"])
+        with self.store.write(CTX) as tx:  # a-later expired at 101; a token never expiring stays for ever
+            self.assertEqual(tx.tokens.prune_dead(ann, at(5000), 0), 2)
+            new = tx.tokens.create("a-new", "f" * 64, "read", "ann", TS, user_id=ann)
+        self.assertGreater(new, max(ids.values()), "no id of a deleted row is given out again")
+        self.assertEqual(self._token_names(), ["a-live", "b-rev1", "b-rev2", "svc-rev", "a-new"])
+
+    def test_prune_dead_tokens_rolls_back_with_its_transaction(self):
+        ann, _ben, _ids = self._dead_token_rows()
+        everything = self._token_names()
+        with self.assertRaisesRegex(RuntimeError, "the create failed"):
+            with self.store.write(CTX) as tx:
+                self.assertEqual(tx.tokens.prune_dead(ann, at(100), 0), 6)
+                raise RuntimeError("the create failed")
+        self.assertEqual(self._token_names(), everything, "a failed write deletes nothing")
+
+    def test_prune_dead_tokens_statements_use_the_user_id_index(self):
+        """Both statements go through ix_tokens_user_id (revision 0006): the lookup of the cut-off id and the
+        DELETE. SQLite: no plain SCAN of tokens. Postgres: no Seq Scan left with enable_seqscan off."""
+        ann, _ben, _ids = self._dead_token_rows()
+        seen = []
+
+        def listen(_conn, _cursor, statement, params, _context, _many):
+            seen.append((statement, params))
+        with self.store.write(CTX) as tx:
+            event.listen(self.store.engine, "before_cursor_execute", listen)
+            try:
+                self.assertEqual(tx.tokens.prune_dead(ann, at(100), 2), 4)
+            finally:
+                event.remove(self.store.engine, "before_cursor_execute", listen)
+            self.assertEqual([s.lstrip().split()[0].upper() for s, _ in seen], ["SELECT", "DELETE"])
+            for statement, params in seen:
+                if PG:
+                    tx._connection.exec_driver_sql("SET LOCAL enable_seqscan = off")
+                    plan = "\n".join(r[0] for r in tx._connection.exec_driver_sql("EXPLAIN " + statement, params))
+                    self.assertNotRegex(plan, r"Seq Scan on tokens\b", f"{statement}\n{plan}")
+                else:
+                    plan = "\n".join(r[-1] for r in tx._connection.exec_driver_sql(
+                        "EXPLAIN QUERY PLAN " + statement, params))
+                    self.assertRegex(plan, r"SEARCH tokens USING (COVERING )?INDEX ix_tokens_user_id \(user_id=\?",
+                                     f"{statement}\n{plan}")
+                    self.assertNotRegex(plan, r"(?m)SCAN tokens( AS \w+)?$", f"{statement}\n{plan}")
+                    self.assertNotIn("TEMP B-TREE", plan, f"no sort: the index gives the ids in order\n{plan}")
 
     def test_versions_meta_and_retired_keys(self):
         pid = self.project("VV")

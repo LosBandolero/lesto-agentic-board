@@ -22,8 +22,8 @@ def _after(column, since, legacy_since=False):
 
 class HistoryRepo(Repo):
     def list(self, ticket_id):
-        """[{"field", "old_value", "new_value", "actor", "created_at"}], oldest first."""
-        cols = read_columns(history, ("field", "old_value", "new_value", "actor", "created_at"))
+        """[{"field", "old_value", "new_value", "actor", "actor_principal", "created_at"}], oldest first."""
+        cols = read_columns(history, ("field", "old_value", "new_value", "actor", "actor_principal", "created_at"))
         return self.rows(select(*cols).where(history.c.ticket_id == ticket_id).order_by(history.c.id))
 
     def page(self, ticket_id, after_id=None, limit=51):
@@ -49,7 +49,8 @@ class HistoryRepo(Repo):
     def recent(self, legacy_since=False, **filters):
         """The newest history rows across tickets (the activity feed, TKT-24), with ticket number, title, type
         and project key. Filters: project (key), since (time), actor, limit. legacy_since: see _after."""
-        cols = read_columns(history, ("id", "field", "old_value", "new_value", "actor", "created_at"))
+        cols = read_columns(history, ("id", "field", "old_value", "new_value", "actor", "actor_principal",
+                                      "created_at"))
         return self.rows(recent_stmt(history, cols, history.c.actor, legacy_since=legacy_since, **filters))
 
 

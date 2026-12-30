@@ -33,6 +33,7 @@ import ipaddress
 import os
 import re
 import stat
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, quote_plus, unquote, urlsplit
@@ -340,13 +341,41 @@ def check_driver(config):
             import psycopg  # optional extra: lesto[postgres]
         except ImportError:
             raise ConfigError(PG_DRIVER_HINT) from None
+        except OSError as e:    # found, but a file of it cannot be read (TKT-334)
+            raise ConfigError(f"{PG_DRIVER_HINT}; the installed psycopg could not be read: {_unreadable(e)}") from None
         version = str(getattr(psycopg, "__version__", "") or "")
         numbers = tuple(int(x) for x in re.findall(r"\d+", version)[:2])
         if len(numbers) < 2 or numbers < PG_DRIVER_MIN:
+            why = None if version else _why_no_version(psycopg)
             raise ConfigError(f"{PG_DRIVER_HINT}; the installed psycopg ({version or 'unknown version'}) "
-                              "is not usable")
+                              "is not usable" + (f": {_unreadable(why)}" if why else ""))
     elif config.type == "mysql":
         raise ConfigError(NOT_YET["mysql"])
+
+
+def _why_no_version(module):
+    """The OSError that explains a driver package without a version, or None. A package folder this account cannot
+    enter is imported as an empty namespace package, without any error: that is what pip leaves for the service
+    account when root ran it under umask 077 (TKT-334). Looks at the package's own folder only, opens nothing but
+    its __init__.py for reading."""
+    for folder in list(getattr(module, "__path__", None) or [])[:8]:
+        try:
+            with open(os.path.join(folder, "__init__.py"), "rb"):
+                pass
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            return e
+    return None
+
+
+def _unreadable(error):
+    """One line for the log: the error itself, and for a permission error what usually made it and the fix."""
+    text = f"{type(error).__name__}: {error}"
+    if isinstance(error, PermissionError):
+        text += (f". The packages are not readable by this account (was pip run by root with umask 077?). Fix: "
+                 f"sudo chmod -R go+rX {sys.prefix}")
+    return text
 
 
 def known_secrets(get):

@@ -1,7 +1,8 @@
 // @ts-check
 // The signed-in user (TKT-245, ADR-0017): who this page acts as (GET /me) and what that role may do, the account
 // menu (the current user, Change password, Sign out) and the change-password dialog. The login page
-// (static/login.html, js/login.js) shares the rules here. Managing users is TKT-246.
+// (static/login.html, js/login.js) shares the rules here. The menu also opens the users and tokens dialogs
+// (TKT-246, js/accounts.js): main.js hands their openers to wireUserMenu, so this leaf imports no feature.
 //
 // The server decides what a request may do; this module only keeps the page from offering what would be refused.
 // On an instance without accounts (`auth: 'none'`, token-free mode) nothing here shows and nothing is hidden.
@@ -31,9 +32,14 @@ function can(scope) {
  * agent = null). Without accounts everyone is the principal `local`, so the board still names itself "web", as it
  * always did. @returns {string | undefined} */
 function webActor() { return signedIn() ? undefined : 'web'; }
-/** Was a change by `name` (actorName()) made from this page or by this user? Such changes never count as unread.
- * @param {string | null | undefined} name */
-function isOwnActor(name) { return name === 'web' || (signedIn() && !!name && name === state.me?.principal); }
+/** Was a change by `name` (api.js actorOf().key) made from this page or by this user? Such changes never count as
+ * unread. `account` (TKT-320): the name is an authenticated principal, so only the signed-in user's own name
+ * counts, whatever agent name the change claimed (a user called "web" is not this page).
+ * @param {string | null | undefined} name @param {boolean} [account] */
+function isOwnActor(name, account) {
+  const mine = signedIn() && !!name && name === state.me?.principal;
+  return account ? mine : name === 'web' || mine;
+}
 /** Does this session hold a one-time password (only /me and the password change answer until it is changed)?
  * @param {Me | null | undefined} me */
 function mustChangePassword(me) { return !!me && me.auth === 'session' && !!me.user?.must_change_password; }
@@ -76,10 +82,16 @@ function userButtonHtml() {
   const name = userLabel(u);
   return `<button type="button" id="userBtnTop" class="ghost act-btn user-btn" title="Signed in as ${esc(name)}" aria-label="Account: ${esc(name)}" aria-haspopup="menu" aria-expanded="false" aria-controls="userMenu"><span class="user-ini" aria-hidden="true">${esc(initials(name) || '?')}</span></button>`;
 }
-/** The menu's content. @param {Me} me */
+/** What the menu's entries for users and tokens open (TKT-246): the entry's id -> its opener. Filled once by
+ * wireUserMenu; an entry without an opener does nothing. @type {Record<string, () => unknown>} */
+const MENU_ACTIONS = {};
+/** The menu's content: every signed-in user manages their own tokens; Users and All tokens are an admin's.
+ * @param {Me} me */
 function userMenuHtml(me) {
-  const u = /** @type {User} */ (me.user);
+  const u = /** @type {User} */ (me.user), admin = me.scope === 'admin';
   return `<div class="um-who"><b>${esc(userLabel(u))}</b><span>${esc(u.username)} · ${esc(roleLabel(u.role))}</span></div>
+    <button type="button" role="menuitem" id="umTokens">My tokens…</button>
+    ${admin ? '<button type="button" role="menuitem" id="umUsers">Users…</button><button type="button" role="menuitem" id="umAllTokens">All tokens…</button>' : ''}
     <button type="button" role="menuitem" id="umPassword">Change password…</button>
     <button type="button" role="menuitem" id="umSignOut">Sign out</button>`;
 }
@@ -111,9 +123,15 @@ function toggleUserMenu(btn) {
   }
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
-  $('#umPassword', menu).onclick = () => { closeUserMenu(); passwordDialog(); };
+  // closeUserMenu(true): focus goes back to the account button first, so the browser returns it there when the
+  // dialog an entry opens is closed (TKT-246); from a hidden menu entry it would land on <body>
+  $('#umPassword', menu).onclick = () => { closeUserMenu(true); passwordDialog(); };
   $('#umSignOut', menu).onclick = () => { closeUserMenu(); signOut(); };
-  $('#umPassword', menu).focus();
+  for (const [id, open] of Object.entries(MENU_ACTIONS)) {
+    const item = $(`#${id}`, menu);
+    if (item) item.onclick = () => { closeUserMenu(true); open(); };
+  }
+  $('[role="menuitem"]', menu).focus();
 }
 /** Draw the sidebar's account button for the current user (hidden when nobody is signed in). */
 function drawUserButton() {
@@ -128,8 +146,10 @@ function drawUserButton() {
   $('.lbl', btn).textContent = name;
 }
 /** Wire the sidebar's button and the clicks that close the menu; the header's button is wired by the board each
- * time it is drawn (wireUserButton). main.js calls this once. */
-function wireUserMenu() {
+ * time it is drawn (wireUserButton). main.js calls this once, with what the users and tokens entries open.
+ * @param {Record<string, () => unknown>} [actions] */
+function wireUserMenu(actions = {}) {
+  Object.assign(MENU_ACTIONS, actions);
   wireUserButton($('#userBtn'));
   document.addEventListener('click', e => { const menu = $('#userMenu'); if (menu && !menu.hidden && !menu.contains(/** @type {Node} */ (e.target))) closeUserMenu(); });
 }
@@ -203,7 +223,7 @@ function passwordDialog() {
 
 export {
   SCOPE_RANK, ROLES, PASSWORD_MIN, signedIn, can, webActor, isOwnActor, mustChangePassword, userLabel, roleLabel,
-  sentence, loadMe, passwordProblem, PASSWORD_FIELD_IDS, userButtonHtml, userMenuHtml, userButtons, closeUserMenu,
+  sentence, loadMe, passwordProblem, PASSWORD_FIELD_IDS, userButtonHtml, MENU_ACTIONS, userMenuHtml, userButtons, closeUserMenu,
   toggleUserMenu, drawUserButton, wireUserMenu, wireUserButton, signOut, showAccountError, passwordFieldsHtml,
   passwordDialog,
 };

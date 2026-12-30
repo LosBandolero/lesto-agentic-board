@@ -75,7 +75,8 @@ Send a token on every request as `Authorization: Bearer <token>`. Tokens have on
 
 Give each integration its own token, with the smallest scope that works: `read` for a dashboard or
 chat bot, `write` for CI and agents. The token's name becomes the **principal** on everything it does,
-so the board shows "ci-nightly" rather than a person.
+so the board shows "ci-nightly" rather than a person (or the job or agent the request names in `actor`,
+marked as acting through that token).
 
 **Getting a token.** An admin creates it with Lesto's CLI, which talks to the server at `LESTO_URL`. It
 needs an admin token in `LESTO_TOKEN`, or token-free mode (below) on the server machine:
@@ -97,6 +98,12 @@ Over HTTP the same is `POST /api/v1/tokens` with `{"name": ..., "scope": ...}`. 
 the token (`id`, `name`, `scope`, `created_by`, `created_at`, `expires_at`, ...) plus `secret`, which
 no other response ever shows. `GET /api/v1/tokens` lists them; `DELETE /api/v1/tokens/{id}` revokes one.
 
+On a server with user accounts, a person makes their own tokens while signed in to the board
+(`POST /api/v1/me/tokens`, any role, at most the scope of their role; a member's or viewer's token must have an
+expiry, at most 366 days ahead). A script can list and revoke the tokens of
+its own user with `GET /api/v1/me/tokens` and `DELETE /api/v1/me/tokens/{id}`, but it can't create one: that
+answers `403 session_required`.
+
 **Token-free mode.** When Lesto listens only on loopback, has no user account, and neither `LESTO_AUTH=accounts` nor
 `LESTO_REQUIRE_TOKEN=1` is set, a request
 **without** an `Authorization` header is accepted as the principal `local` with admin scope. That is
@@ -107,8 +114,12 @@ so in token-free mode every device on your tailnet counts as `local`; create a u
 
 **Who did it.** Every write accepts an optional `actor`: the name of the agent or job acting through
 the token (a body field on POST/PATCH/PUT, `?actor=` on DELETE). Lesto reports authorship as
-`{"principal": "ci-nightly", "agent": "deploy-job"}`. The principal always comes from the token; `actor`
-can't override it.
+`{"principal": "ci-nightly", "agent": "deploy-job", "display": "deploy-job", "service": true}`. The principal
+always comes from the token; `actor` can't override it. `agent` is whatever text the client sent, so never
+use it to decide who did something: that is `principal`. To show a name, use `display`. For a service token
+(`service: true`, a token that belongs to no user) it is the agent's name, or the token's when no `actor`
+was sent; if the agent's name is that of a user or of another service token it is `ci-nightly via alice`. For a
+person (a login, or a token the person made for themselves) it is `bob via claude`: the person first.
 
 ### Shapes worth knowing
 
@@ -120,7 +131,7 @@ The [OpenAPI document](api/openapi-v1.json) has every field. The ones scripts mo
   string is `400 validation_failed`.
 - `status` is the status id (`in_test`); `status_kind` says what it means across workflows: `waiting`,
   `active`, `finished`, `ready` (done, waiting for a release) or `released`. New kinds may appear. `created_by` is an attribution object,
-  `{"principal", "agent"}`.
+  `{"principal", "agent", "display", "service"}`.
 - A ticket has no embedded comments or history: read `GET /api/v1/tickets/{key}/comments` and
   `/history`.
 - A **project** has `statuses` (`[{id, label, color, kind}]`), `counts` (status id to number) and
@@ -214,17 +225,35 @@ Every error, whatever the status, has the same body:
 |---|---|---|
 | 400 | `bad_request`, `invalid_json`, `validation_failed`, `unknown_parameter`, `invalid_cursor` | Fix the request. `field` and `details` say which input is wrong. Unknown query parameters are always an error, never silently ignored. |
 | 401 | `unauthenticated` | The token is missing, malformed, unknown, revoked or expired. Don't retry. |
-| 403 | `insufficient_scope`, `host_not_allowed`, `origin_not_allowed` | The token's scope is too low (the message names the scope needed). Don't retry. |
+| 403 | `insufficient_scope`, `host_not_allowed`, `origin_not_allowed`, `session_required` | The token's scope is too low (the message names the scope needed). `session_required`: only a person signed in to the board can do this (creating a token of their own), not a token. Don't retry. |
 | 404 | `not_found` | The project, ticket or path doesn't exist. After a DELETE, treat it as done. |
 | 405 | `method_not_allowed` | Wrong method for this path; `Allow` lists the right ones. |
 | 409 | `conflict`, `already_exists`, `in_use`, `read_only`, `cycle`, `idempotency_key_reused`, `nothing_to_release`, `no_release_step`, `workflow_not_available` | A business rule refused it. Don't retry unchanged. `nothing_to_release` usually means "done, nothing to do" (recipe 3). |
 | 410 | `cursor_expired` | The change-feed cursor is no longer valid (the server was restored from a backup). Resync, see §7. |
 | 411, 413, 415 | `length_required`, `payload_too_large`, `unsupported_media_type` | Send JSON with `Content-Type: application/json` and a `Content-Length`, at most 1 MB. |
-| 429 | `rate_limited` | Reserved: wait `Retry-After` seconds. Rate limits arrive in a later release. |
+| 429 | `rate_limited` | Too many requests: wait `Retry-After` seconds, then send the same request again. Nothing was done. See "Rate limits" below. |
 | 500, 503 | `internal_error`, `unavailable` | Retry with back-off. Use an `Idempotency-Key` on writes so a retry is safe (§6). |
 
 With curl, `--fail-with-body` makes the exit code non-zero on an error and still prints the body; pipe
 it to `jq -r .error.code` to branch in shell.
+
+### Rate limits
+
+The server counts requests so that one busy integration can't slow the board for everyone: per token (or
+signed-in user), reads (`GET`) and writes apart, and per client address. The defaults are 1200 reads and 300
+writes a minute for each token, with a burst of a tenth of that at once (120 reads, 30 writes); the server's
+operator can change them.
+
+- Over a limit you get `429` with code `rate_limited` and a `Retry-After` header in whole seconds. Nothing
+  was done. Wait that long and send the same request again, with the same `Idempotency-Key` if it had one.
+- Every counted response carries `RateLimit-Limit` (requests a minute), `RateLimit-Remaining` (how many the
+  server takes right now) and `RateLimit-Reset` (seconds until the full burst is back). A client that makes
+  many calls can slow down when `RateLimit-Remaining` gets low instead of running into the `429`.
+- A script that creates many tickets in a row should expect the `429` after the first 30 writes: keep to about
+  5 a second, or sleep `Retry-After` seconds whenever it sees one. With curl, `--retry 5` does that wait for you
+  (curl retries a `429` and honours `Retry-After`).
+
+`GET /api/v1/health` is never counted, and a token-free server on loopback does not limit its local caller.
 
 ## 5. Lists and pagination
 
@@ -312,7 +341,7 @@ Notes:
 - Event ids look like `3f9a01c2.48213`. Treat them as opaque strings. They are unique, so deduplicate
   on `id` if you process events more than once.
 - `type` takes a comma-separated list (`type=ticket.moved,ticket.created`). `actor` matches the
-  principal or the agent, exactly.
+  principal or the agent, exactly (never the `display` text).
 - An instance upgraded from before v1 starts its feed with its old history and comments, as events
   with `data.backfilled: true`. Skip those if you only want live changes.
 - Long-polling and webhooks (push) come in a later release. Until then, poll.
@@ -322,7 +351,8 @@ An event:
 ```json
 {"id": "3f9a01c2.48213", "type": "ticket.moved", "occurred_at": "2026-11-10T19:02:11Z",
  "project": "TKT", "subject": {"type": "ticket", "key": "TKT-12"},
- "actor": {"principal": "ci-nightly", "agent": "backend-developer"},
+ "actor": {"principal": "ci-nightly", "agent": "backend-developer",
+           "display": "backend-developer", "service": true},
  "request_id": "8f3a1c2e",
  "data": {"from": "in_progress", "to": "in_review",
           "ticket": {"key": "TKT-12", "title": "...", "status": "in_review", "type": "story",
@@ -333,6 +363,13 @@ Event types in v1: `project.created`, `project.updated`, `project.deleted`,
 `project.workflow_changed`, `ticket.created`, `ticket.updated`, `ticket.moved`, `ticket.deleted`,
 `comment.created`, `release.created`, `release.deleted`, `workflow.created`, `workflow.updated`,
 `workflow.deleted`, `label.renamed`. New types may appear; skip the ones you don't know.
+
+With an **admin** token the feed also carries the security events `account.user_created`,
+`account.user_updated`, `account.password_reset`, `account.password_changed`, `account.token_created`,
+`account.token_revoked`, `account.sessions_revoked` and `account.login_burst` (their subject is a
+`user`, a `token` or, for a burst of failed logins, an `address`; `project` is null). A `read` or
+`write` token never gets them, so an ordinary integration needs to do nothing. To watch for attacks:
+`GET /api/v1/events?type=account.login_burst&after=<cursor>` with an admin token.
 
 curl:
 
@@ -506,7 +543,7 @@ def post(text):
 
 
 def describe(ev):
-    t, who = ev["data"].get("ticket") or {}, ev["actor"].get("agent") or ev["actor"].get("principal")
+    t, who = ev["data"].get("ticket") or {}, ev["actor"].get("display") or "someone"
     if ev["type"] == "ticket.created":
         return f"{who} created {t.get('key')}: {t.get('title')}"
     if ev["type"] == "ticket.moved":
@@ -577,8 +614,9 @@ over your tailnet or a reverse proxy, with a token, under its own name.
 2. On the agent's machine, set `LESTO_URL` to the server's network URL and `LESTO_TOKEN` to the
    secret. The Lesto MCP server and CLI read the same two variables, so an MCP-based agent needs no
    other change.
-3. The agent passes its role as `actor` on every write. The board then shows it as
-   `{"principal": "agent-remote-1", "agent": "backend-developer"}`.
+3. The agent passes its role as `actor` on every write. The board then shows it as "backend-developer",
+   with a small mark that says it acted through the token `agent-remote-1`
+   (`{"principal": "agent-remote-1", "agent": "backend-developer", "display": "backend-developer", "service": true}`).
 
 A plain-HTTP agent loop, picking up its next ticket (unassigned tickets have `"assignee": null`; ask
 for them with `assignee=`):
@@ -674,5 +712,4 @@ These are not built yet and are out of scope for this guide until they ship:
 - Webhooks (TKT-92), the push alternative to polling in recipe 4.
 - `If-Match`, `ETag` and `304 Not Modified` (TKT-114), for safe concurrent edits and cheap dashboard
   polling.
-- Rate limits (TKT-111); `429 rate_limited` with `Retry-After` is reserved now.
 - MCP over HTTP (TKT-93), so a remote agent (recipe 6) needs no local MCP server.

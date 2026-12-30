@@ -26,11 +26,11 @@ import re
 import secrets
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
-from .. import accounts
+from .. import accounts, ratelimit
 from ..storage.cursor import CursorExpired, InvalidCursor, decode_list, encode_list, event_id, filter_hash
 from ..storage.repos.keys import ascii_fold
 from ..storage.repos.pages import DECORATIONS, TicketFilters
@@ -89,6 +89,7 @@ class Identity:
     session_id: int = None
     session_hash: str = None
     must_change: bool = False      # a one-time password: only /me and /me/password answer until it is changed
+    proxied: str = None            # anonymous only: the signal that refused it token-free mode (TKT-328)
 
 
 @dataclass
@@ -232,7 +233,25 @@ def page_reply(items, next_cursor):
 # ---------------------------------------------------------------- serialisers (explicit allow-lists, §1)
 
 def attribution(principal, agent):
-    return core.attribution(principal, agent)  # one shape for responses and events (§4)
+    """Who did something, as every v1 response gives it: {"principal", "agent", "display", "service"}. `display`
+    is the server's one rule for the name to show and `service` says the principal is a service token
+    (core.who_is_shown, TKT-320); both are added here, when the response is built, and never stored."""
+    return core.shown_attribution(principal, agent)
+
+
+def comment_shown(comment):
+    """A comment in the stored shape (core.comment_v1, as its event holds it) for a response."""
+    return dict(comment, author=core.with_display(comment["author"]))
+
+
+def event_shown(event):
+    """A feed envelope (the stored attributions) for a response: `display` and `service` on the actor and on the
+    author of `data.comment`."""
+    out = dict(event, actor=core.with_display(event["actor"]))
+    data = event.get("data")
+    if isinstance(data, dict) and isinstance(data.get("comment"), dict) and "author" in data["comment"]:
+        out["data"] = dict(data, comment=comment_shown(data["comment"]))
+    return out
 
 
 def ticket_v1(row, project_key, statuses):
@@ -290,7 +309,8 @@ def workflow_v1(tx, row, version=None):
 
 
 def comment_row_v1(r, ticket_key):
-    return core.comment_v1(r["id"], ticket_key, r["author_principal"], r["author"], r["body"], r["created_at"])
+    return comment_shown(core.comment_v1(r["id"], ticket_key, r["author_principal"], r["author"], r["body"],
+                                        r["created_at"]))
 
 
 def history_v1(r):
@@ -330,25 +350,43 @@ def get_openapi(ctx, tx, req):
     return Reply(200, SPEC_BYTES)
 
 
-def get_meta(ctx, tx, req):
-    """Open to anyone, so `ui.mcp` carries the checkout's path only with read (TKT-285; as get_health does; ADR-0009 §11, §12)."""
+def sees_team(ctx):
+    """May this caller see what describes the team (TKT-327): who has a portrait, the portraits themselves and the
+    workflows' status labels? Anyone with read: a login session, a token, or the `local` caller of token-free
+    mode. Not an anonymous caller, and not a session that still holds a one-time password (it is confined to
+    /me, ADR-0017 §7)."""
+    return scope_allows(ctx.scope, "read") and not (ctx.auth is not None and ctx.auth.must_change)
+
+
+def team_labels(ctx, tx):
+    """Every workflow's status labels by id, for the activity feed; {} for a caller who may not see the team."""
     labels = {}
-    for statuses in tx.workflows.all_statuses():
-        labels.update({s["id"]: s["label"] for s in core.parse_statuses(statuses)})
+    if sees_team(ctx):
+        for statuses in tx.workflows.all_statuses():
+            labels.update({s["id"]: s["label"] for s in core.parse_statuses(statuses)})
+    return labels
+
+
+def get_meta(ctx, tx, req):
+    """Open to anyone, so `ui.mcp` carries the checkout's path only with read (TKT-285; as get_health does; ADR-0009 §11, §12),
+    and `ui.photos` and `ui.status_labels` are empty for a caller who may not see the team (TKT-327, sees_team):
+    the keys stay, so the shape is the same for everyone."""
+    labels = team_labels(ctx, tx)
     return {"api_version": API_VERSION, "server_version": core.__version__, "build": core.app_version(),
             "types": list(core.TYPES), "priorities": list(core.PRIORITIES), "status_kinds": list(core.STATUS_KINDS),
             "scopes": list(SCOPES),
-            "ui": {"photos": core.face_photos(), "stuck_days": core.STUCK_DAYS, "statuses": core.DEFAULT_STATUSES,
+            "ui": {"photos": core.face_photos() if sees_team(ctx) else [], "stuck_days": core.STUCK_DAYS, "statuses": core.DEFAULT_STATUSES,
                    "status_labels": labels, "mcp": core.mcp_setup(scope_allows(ctx.scope, "read"))}}
 
 
 def get_health(ctx, tx, req):
-    """ok, version and build for anyone; exposed, backups and database with read (ADR-0009 §11; with get_meta, the
-    only handlers allowed to look at the scope, §12)."""
+    """ok, version and build for anyone; exposed, backups, database, warnings (TKT-296) and warning_codes
+    (TKT-258) with read (ADR-0009 §11; with get_meta, the only handlers allowed to look at the scope, §12)."""
     full = core.health(None, None, {}, {})
     out = {"ok": full["ok"], "version": full["version"], "build": full["build"]}
     if scope_allows(ctx.scope, "read"):
-        out.update(exposed=full["exposed"], backups=full["backups"], database=full["database"])
+        out.update(exposed=full["exposed"], backups=full["backups"], database=full["database"],
+                   warnings=full["warnings"], warning_codes=full["warning_codes"])
     return out
 
 
@@ -575,7 +613,7 @@ def create_comment(ctx, tx, req):
         raise invalid("body", "required", "body is required")
     p, row = ticket_or_404(tx, req.params["key"])
     comment = core.add_ticket_comment(ctx, tx, p, row, ctx.agent or "", text, now())
-    return Reply(201, comment, location(f"{BASE}/comments/{comment['id']}"))
+    return Reply(201, comment_shown(comment), location(f"{BASE}/comments/{comment['id']}"))
 
 
 # ---------------------------------------------------------------- labels and releases
@@ -722,6 +760,34 @@ def delete_workflow(ctx, tx, req):
 
 # ---------------------------------------------------------------- events (§7; TKT-107's endpoint, on TKT-139's feed)
 
+MAX_EVENTS_PAGE = LIMIT.maximum
+HIDDEN_ROUNDS = 3  # feed reads one request makes at most to refill a page whose account events were left out
+
+
+def _without_account_events(fetch, after, before, order, limit):
+    """The feed page for a caller below the admin scope (TKT-248): `account.*` events are left out, here and not
+    in the repository, whatever the filters ask for. Event cursors are filter-independent and a page may be short
+    or empty while has_more is true (E4), so every cursor stays valid: one an admin got works for a viewer too.
+    When a page loses events the next ones are read, at most HIDDEN_ROUNDS reads in all, so `limit=1` still
+    answers with the newest visible event when account events sit at the head."""
+    items, page = [], None
+    for attempt in range(HIDDEN_ROUNDS):
+        page = fetch(after, before, limit if attempt == 0 else MAX_EVENTS_PAGE)
+        found = page["items"]
+        for i, event in enumerate(found):
+            if accounts.is_account_event(event["type"]):
+                continue
+            items.append(event)
+            if len(items) == limit:
+                if i == len(found) - 1:  # the read's own end: its cursor and has_more hold
+                    return dict(page, items=items)
+                return {"items": items, "next_cursor": event["id"], "has_more": True}
+        if not page["has_more"] or page["next_cursor"] is None:
+            break
+        after, before = (page["next_cursor"], None) if order == "asc" else (None, page["next_cursor"])
+    return dict(page, items=items)
+
+
 def list_events(ctx, tx, req):
     q = req.query
     order = q["order"] or "asc"
@@ -738,24 +804,61 @@ def list_events(ctx, tx, req):
     types = tuple(t for t in split(q["type"]) if t)
     epoch = tx.meta.epoch()
     project = q["project"].upper() if q["project"] is not None else None
-    page = tx.events.feed(after=q["after"], before=q["before"], order=order, project=project, types=types,
-                          subject=subject, actor=q["actor"], limit=q["limit"], epoch=epoch)
+
+    def fetch(after, before, limit):
+        return tx.events.feed(after=after, before=before, order=order, project=project, types=types,
+                              subject=subject, actor=q["actor"], limit=limit, epoch=epoch)
+
+    if scope_allows(ctx.scope, "admin"):
+        page = fetch(q["after"], q["before"], q["limit"])
+    else:
+        page = _without_account_events(fetch, q["after"], q["before"], order, q["limit"])
     if page["next_cursor"] is None:  # desc reached the oldest event: a cursor that keeps answering "nothing more"
         last = page["items"][-1]["id"] if page["items"] else (q["before"] or event_id(epoch, 0))
         page["next_cursor"] = last
+    page["items"] = [event_shown(e) for e in page["items"]]
     return page
 
 
 # ---------------------------------------------------------------- admin: tokens (TKT-84 checks them), backups, export
 
+def _with_pending_use(rows):
+    """Token rows with the uses not flushed yet: the lists show them already."""
+    pending = core.LAST_USED.pending()
+    return [dict(r, last_used_at=max(filter(None, (r["last_used_at"], pending.get(r["id"]))), default=None))
+            for r in rows]
+
+
+def _by_id(r):
+    return ["id"] if r is None else [r["id"]]
+
+
 def list_tokens(ctx, tx, req):
-    pending = core.LAST_USED.pending()  # uses not flushed yet: the list shows them already
-    rows = [dict(r, last_used_at=max(filter(None, (r["last_used_at"], pending.get(r["id"]))), default=None))
-            for r in tx.tokens.list()]
-    chunk, nxt = page_of(rows, lambda r: ["id"] if r is None else [r["id"]], req.query["cursor"], req.query["limit"],
-                         "tokens", {})
-    owners = token_owners(tx)
+    """Every token, or with `user` (TKT-295) that user's tokens."""
+    name = req.query["user"]
+    if name is None:
+        rows, owners, filters = _with_pending_use(tx.tokens.list()), token_owners(tx), {}
+    else:
+        try:
+            owner = accounts.find_user(tx, name)
+        except accounts.AccountError:
+            raise invalid("user", "not_found", f"user '{name}' not found") from None
+        rows = _with_pending_use(tx.tokens.list_for_user(owner["id"]))
+        owners, filters = {r["id"]: owner["username"] for r in rows}, {"user": owner["username"]}
+    chunk, nxt = page_of(rows, _by_id, req.query["cursor"], req.query["limit"], "tokens", filters)
     return page_reply([token_v1(r, owners.get(r["id"])) for r in chunk], nxt)
+
+
+def _expiry(text, at):
+    """A token's expires_at as a moment after `at`. The schema's pattern has passed it, but not every text of that
+    shape is a date (month 13, 30 February): that is a 400 too, not a crash."""
+    try:
+        expires = parse_rfc3339(text)
+    except ValueError:
+        raise invalid("expires_at", "invalid_value", "expires_at is not a date and time") from None
+    if expires <= at:
+        raise invalid("expires_at", "invalid_value", "expires_at must be in the future")
+    return expires
 
 
 def create_token(ctx, tx, req):
@@ -767,9 +870,7 @@ def create_token(ctx, tx, req):
         raise invalid("name", "invalid_value", "'local' is reserved for token-free mode; pick another name")
     expires = None
     if b.get("expires_at") is not None:
-        expires = parse_rfc3339(b["expires_at"])
-        if expires <= datetime.now(timezone.utc):
-            raise invalid("expires_at", "invalid_value", "expires_at must be in the future")
+        expires = _expiry(b["expires_at"], datetime.now(timezone.utc))
     owner = None
     with _account_errors():
         if b.get("user") is not None:  # a user's token: it acts as that user, capped by their role (ADR-0017 §8)
@@ -777,19 +878,24 @@ def create_token(ctx, tx, req):
                 owner = accounts.find_user(tx, b["user"])
             except accounts.AccountError:
                 raise invalid("user", "not_found", f"user '{b['user']}' not found") from None
-        else:  # a service token: its name is its principal, so it can't be a username
+        else:  # a service token: its name is its principal, so it can't be a reserved one (TKT-330) or a username
+            accounts.check_service_token_name(name)
             accounts.check_token_name_free(tx, name)
     secret = new_secret()
     tid = tx.tokens.create(name, token_hash(secret), b["scope"], ctx.principal, now(), expires, ctx.agent,
                            user_id=owner["id"] if owner else None)
     row = next(r for r in tx.tokens.list() if r["id"] == tid)
+    accounts.record_token_created(tx, row, owner["username"] if owner else None, now())
     return Reply(201, dict(token_v1(row, owner["username"] if owner else None), secret=secret),
                  location(f"{BASE}/tokens/{tid}"))
 
 
 def revoke_token(ctx, tx, req):
-    if not re.fullmatch(r"[1-9][0-9]{0,9}", req.params["id"]) or not tx.tokens.revoke(int(req.params["id"]), now()):
+    tid = int(req.params["id"]) if re.fullmatch(r"[1-9][0-9]{0,9}", req.params["id"]) else None
+    row = next((r for r in tx.tokens.list() if r["id"] == tid), None) if tid else None
+    if row is None or not tx.tokens.revoke(tid, now()):
         raise ApiError(404, f"token '{req.params['id']}' not found", code="not_found")
+    accounts.record_token_revoked(tx, row, token_owners(tx).get(tid), now())
     return Reply(204)
 
 
@@ -813,7 +919,8 @@ class _account_errors:
                 raise ApiError(404, e.message, code="not_found") from None
             raise ApiError(409, e.message, code="conflict") from None
         if isinstance(e, accounts.HashBusy):
-            raise ApiError(503, f"unavailable: {e}", code="unavailable", headers={"Retry-After": "2"}) from None
+            raise ApiError(503, f"unavailable: {e}", code="unavailable",
+                           headers={"Retry-After": str(accounts.SHED_RETRY_AFTER)}) from None
         return False
 
 
@@ -835,11 +942,45 @@ def me_v1(principal, scope, via, user):
     return {"principal": principal, "scope": scope, "auth": via, "user": accounts.public_user(user) if user else None}
 
 
-def _throttled(keys):
-    wait = core.LOGIN_THROTTLE.retry_after(keys)
+@dataclass(frozen=True)
+class _Attempt:
+    """Who a password check is counted against (the login throttle, ADR-0017 §10 as amended by TKT-294)."""
+    name: str      # the username key as submitted: counted the same whether or not such a user exists
+    address: str   # the client's address (accounts.client_address)
+    exempt: bool   # a valid device cookie for this very name, or LESTO_LOGIN_ALLOW: skips the username's slow
+    #                lane and the address block, and is not counted under the address (TKT-325); never the pair
+
+
+def _attempt(req, username):
+    address = accounts.client_address(req.peer, req.headers.get_all("X-Forwarded-For") or [], core.TRUSTED_PROXIES)
+    name = accounts.throttle_name(username)
+    exempt = accounts.address_in(address, core.LOGIN_ALLOW)
+    if not exempt and name:
+        marks = accounts.device_cookie_values(req.headers, core.secure_cookies())
+        exempt = bool(marks) and accounts.device_known(marks, core.DEVICE_KEY.read(), name)
+    return _Attempt(name, address, exempt)
+
+
+def _throttled(attempt, what="sign-in"):
+    """429 while the throttle refuses this attempt. One sentence pair for every key and for a name that exists or
+    doesn't, so the answer says nothing about either; the board shows it as it is (TKT-260)."""
+    wait = core.LOGIN_THROTTLE.retry_after(attempt.name, attempt.address, attempt.exempt)
     if wait:
-        raise ApiError(429, f"too many failed attempts; try again in {wait} s", code="rate_limited",
+        raise ApiError(429, f"Too many {what} attempts. Try again in {wait} s.", code="rate_limited",
                        headers={"Retry-After": str(wait)})
+
+
+def _failed(attempt, who, user=None):
+    """Count a failed password check; a key that crossed its limit with it is reported once: a `login burst:` line
+    in the log (core.login_burst) and the `account.login_burst` event (TKT-248; core.LOGIN_BURSTS, which writes
+    off this request's path and can only drop the event, never fail the login). `user` is the account's row when
+    the attempt aimed at one; a name no account has is kept as a two-character hint only."""
+    t = core.LOGIN_THROTTLE
+    for burst in t.failed(attempt.name, attempt.address, exempt=attempt.exempt):
+        core.login_burst(burst.kind, who, burst.address or "an unknown address", burst.count)
+        core.LOGIN_BURSTS.report(burst.kind, burst.address, burst.count,
+                                 username=user["username"] if user else None, submitted=attempt.name,
+                                 window_seconds=t.SLOW_WINDOW if burst.kind == "username" else t.window)
 
 
 def _bad_login():
@@ -860,25 +1001,28 @@ def session_cookie(session_id):
 
 
 def create_session(ctx, tx, req):
-    """Log in: 200 with the caller as GET /me shows it, and the session cookie. Throttled per username and per
-    client address; an unknown username costs the same hash as a known one."""
+    """Log in: 200 with the caller as GET /me shows it, the session cookie and the device cookie. Throttled per
+    (username, client address) and, for a caller without that username's device cookie or an allowed address,
+    per client address and per username (the slow lane); an unknown username is counted, and costs the same
+    hash, as a known one."""
     username, password = req.body["username"], req.body["password"]
-    client = accounts.client_address(req.peer, req.headers.get_all("X-Forwarded-For") or [], core.TRUSTED_PROXIES)
-    keys = accounts.throttle_keys(username, client)
-    _throttled(keys)
+    attempt = _attempt(req, username)
+    client = attempt.address
+    _throttled(attempt)
     with core.STORE.read(ctx) as rtx:
         user = (rtx.users.by_username_key(accounts.name_key(username)) if accounts.USERNAME.fullmatch(username)
                 else None)
         if user is None and rtx.users.count() == 0:
             raise ApiError(409, "this server has no user accounts yet; the first is made at the terminal: "
-                                "lesto user add NAME --admin --local", code="conflict")
+                                "lesto user add NAME --admin --local (on a service install: "
+                                "sudo lesto setup --first-admin)", code="conflict")
     # Login CSRF (ADR-0017 §5 as amended): there is no session yet, but the answer sets one, so another site must
     # not be able to sign a browser in as its own user. The same rule as for a write that rides on a cookie.
     require_same_origin(req.headers, "a login")
     with _account_errors():
         ok = accounts.verify_password(password, user["password_hash"] if user else None)
     if not ok or user["disabled_at"]:
-        core.LOGIN_THROTTLE.failed(keys)
+        _failed(attempt, _log_name(username, user), user)
         why = accounts.unusable_hash(user["password_hash"]) if user else None
         core.log(f"login failed for {_log_name(username, user)} from {client or 'an unknown address'}"
                  + (f": {why}" if why else ""))
@@ -896,9 +1040,15 @@ def create_session(ctx, tx, req):
         if upgraded:
             wtx.users.upgrade_hash(user["id"], upgraded)
         fresh.pop("password_hash")
-    core.LOGIN_THROTTLE.succeeded(("user", accounts.name_key(fresh["username"])))
+    core.LOGIN_THROTTLE.succeeded(attempt.name, attempt.address)
+    cookies = [session_cookie(session_id)["Set-Cookie"]]  # the session cookie first: what a simple client reads
+    device_key = core.DEVICE_KEY.ensure()
+    if device_key is not None:
+        cookies.append(accounts.set_device_cookie(device_key, fresh["username"], core.secure_cookies()))
+    else:
+        core.log(f"login: no device cookie for user '{fresh['username']}': {core.DEVICE_KEY.problem}")
     return Reply(200, me_v1(fresh["username"], accounts.role_scope(fresh["role"]), "session", fresh),
-                 session_cookie(session_id))
+                 {"Set-Cookie": cookies})
 
 
 def delete_session(ctx, tx, req):
@@ -922,15 +1072,15 @@ def change_my_password(ctx, tx, req):
     if ident is None or ident.user_id is None:
         raise ApiError(409, "this request is not made as a user account, so there is no password to change",
                        code="conflict")
-    keys = [("user", accounts.name_key(ident.username))]
-    _throttled(keys)
+    attempt = _attempt(req, ident.username)
+    _throttled(attempt, "password")
     with _account_errors():
         new = accounts.check_password(b["new_password"], "new_password")
     with core.STORE.read(ctx) as rtx:
         user = rtx.users.by_id(ident.user_id, with_hash=True)
     with _account_errors():
         if user is None or not accounts.verify_password(b["current_password"], user["password_hash"]):
-            core.LOGIN_THROTTLE.failed(keys)
+            _failed(attempt, f"user '{ident.username}'", user)
             raise invalid("current_password", "invalid_value", "the current password is wrong")
         if new == b["current_password"]:
             raise invalid("new_password", "invalid_value", "the new password must differ from the current one")
@@ -941,10 +1091,10 @@ def change_my_password(ctx, tx, req):
         fresh = wtx.users.by_id(ident.user_id, with_hash=True)
         if fresh is None or fresh["disabled_at"] or fresh["password_hash"] != user["password_hash"]:
             raise ApiError(409, "the account changed meanwhile; try again", code="conflict")
-        accounts.set_password(wtx, fresh, new_hash, now(), must_change=False)
+        accounts.set_password(wtx, fresh, new_hash, now(), must_change=False, own=True)
         if session_id:
             wtx.sessions.create(accounts.session_hash(session_id), ident.user_id, at, at + core.SESSION_MAX)
-    core.LOGIN_THROTTLE.succeeded(keys[0])
+    core.LOGIN_THROTTLE.succeeded(attempt.name, attempt.address)
     return Reply(204, None, session_cookie(session_id) if session_id else {})
 
 
@@ -989,29 +1139,165 @@ def prepare_user_update(ctx, req):
             accounts.check_role(b["role"])
         if b.get("display_name") is not None:
             accounts.check_display_name(b["display_name"])
+        if b.get("revoke_tokens") is not None and b.get("password") is None:
+            raise invalid("revoke_tokens", "invalid_value", "revoke_tokens goes with a password reset: send "
+                                                            "`password` too, or revoke tokens one by one with "
+                                                            "DELETE /api/v1/tokens/{id}")
         if b.get("password") is not None:
             req.prepared["password_hash"] = accounts.hash_password(accounts.check_password(b["password"]))
 
 
 def update_user(ctx, tx, req):
-    """Any of display_name, role, disabled, password (a reset: one-time unless must_change_password is false).
+    """Any of display_name, role, disabled, password (a reset: one-time unless must_change_password is false;
+    with revoke_tokens the user's tokens are revoked in this same transaction, TKT-256).
     The username never changes, and a user is disabled, never deleted. The last active admin stays one."""
     b = req.body
     with _account_errors():
         user = accounts.find_user(tx, req.params["username"])
+        changes = {}  # of role and disabled, for one account.user_updated (TKT-248)
         if b.get("display_name") is not None:
             tx.users.set_display_name(user["id"], accounts.check_display_name(b["display_name"]))
         if b.get("role") is not None:
-            accounts.set_role(tx, user, b["role"])
+            changes.update(accounts.set_role(tx, user, b["role"]))
             user = tx.users.by_id(user["id"])
         if "password_hash" in req.prepared:
             own = ctx.auth is not None and ctx.auth.user_id == user["id"]
             must_change = b["must_change_password"] if b.get("must_change_password") is not None else True
-            accounts.set_password(tx, user, req.prepared["password_hash"], now(), must_change=must_change,
-                                  keep_session=ctx.auth.session_id if own else None)
+            revoked = accounts.set_password(tx, user, req.prepared["password_hash"], now(), must_change=must_change,
+                                            keep_session=ctx.auth.session_id if own else None,
+                                            revoke_tokens=bool(b.get("revoke_tokens")))
+            if b.get("revoke_tokens"):
+                core.log(f"{ctx.principal} reset the password of user '{user['username']}' and revoked their "
+                         f"{revoked} token(s)")
         if b.get("disabled") is not None:
-            accounts.set_disabled(tx, user, b["disabled"], now())
-        return accounts.public_user(tx.users.by_id(user["id"]))
+            changes.update(accounts.set_disabled(tx, user, b["disabled"], now()))
+        user = tx.users.by_id(user["id"])
+        accounts.record_user_updated(tx, user, changes, now())
+        return accounts.public_user(user)
+
+
+# ---------------------------------------------------------------- own tokens and sessions (TKT-295, ADR-0017 §10)
+# Every user manages their own tokens, whatever the role (ADR-0017 §8). These routes act for the caller as a user:
+# a service token and token-free mode have no user, 409. Only a login session creates a token, so a stolen token
+# can't mint more of them (403 session_required). No route here returns or logs a secret or a hash, except the
+# one 201 that shows the new secret once.
+
+MAX_TOKEN_NAME = 100
+MAX_TOKEN_DAYS = 3650  # an admin's own token; an admin may also leave the expiry out
+# A member's or viewer's own token always expires, at most this far ahead (TKT-318): one year, the longest choice
+# of the web form, with a day to spare for a leap year. Tokens made before this rule keep the expiry they have.
+MAX_MEMBER_TOKEN_DAYS = 366
+MEMBER_EXPIRY_RULE = f"members and viewers must set an expiry, at most {MAX_MEMBER_TOKEN_DAYS} days ahead"
+# How many of a user's dead (revoked or expired) tokens are kept and listed; older ones are deleted when that user
+# creates a token (TKT-326). Their account.token_created/_revoked events stay: those are the history.
+DEAD_TOKEN_TAIL = 20
+
+
+def _as_user(ctx):
+    ident = ctx.auth
+    if ident is None or ident.user_id is None:
+        raise ApiError(409, "this request is not made as a user (a service token or token-free mode has no user)",
+                       code="conflict")
+    return ident
+
+
+def _session_only(ident, what):
+    if ident.via != "session":
+        raise ApiError(403, f"{what} needs a login session; a token can't do it", code="session_required")
+
+
+def _live(row, at):
+    return not row["revoked_at"] and not (row["expires_at"] and to_utc_second(row["expires_at"]) <= at)
+
+
+token_live = _live  # `lesto token list --local --json` says live, expired or revoked by the same rule
+
+
+def list_my_tokens(ctx, tx, req):
+    ident = _as_user(ctx)
+    rows = _with_pending_use(tx.tokens.list_for_user(ident.user_id))
+    chunk, nxt = page_of(rows, _by_id, req.query["cursor"], req.query["limit"], "me/tokens",
+                         {"user": ident.username})
+    return page_reply([token_v1(r, ident.username) for r in chunk], nxt)
+
+
+def create_my_token(ctx, tx, req):
+    """A token of the caller's own, at most as strong as the caller's role, with the secret in this answer only."""
+    ident, b = _as_user(ctx), req.body
+    _session_only(ident, "creating a token")
+    name = b["name"].strip()
+    if not name:
+        raise invalid("name", "required", "name is required")
+    at = datetime.now(timezone.utc)
+    expires = None
+    if b.get("expires_at") is not None:
+        expires = _expiry(b["expires_at"], at)
+    user = tx.users.by_id(ident.user_id)  # the role as it is now, inside this write
+    if user is None or user["disabled_at"]:
+        raise unauthenticated("this session's user is disabled")
+    allowed = accounts.role_scope(user["role"])
+    if not scope_allows(allowed, b["scope"]):
+        raise invalid("scope", "invalid_value", f"a {user['role']} can create tokens with at most the {allowed} "
+                                                f"scope, not {b['scope']}")
+    if user["role"] == "admin":
+        if expires is not None and expires > at + timedelta(days=MAX_TOKEN_DAYS):
+            raise invalid("expires_at", "invalid_value",
+                          f"expires_at may be at most {MAX_TOKEN_DAYS} days ahead; leave it out for no expiry")
+    elif expires is None:  # only an admin's own token may never expire (TKT-318)
+        raise invalid("expires_at", "required", MEMBER_EXPIRY_RULE)
+    elif expires > at + timedelta(days=MAX_MEMBER_TOKEN_DAYS):
+        raise invalid("expires_at", "invalid_value", MEMBER_EXPIRY_RULE)
+    live = [r for r in tx.tokens.list_for_user(ident.user_id) if _live(r, at)]
+    if any(r["name"].casefold() == name.casefold() for r in live):
+        raise ApiError(409, f"you already have a token named '{name}'; revoke it or pick another name",
+                       code="already_exists", field="name")
+    if len(live) >= core.MAX_TOKENS_PER_USER:
+        raise ApiError(409, f"you have {len(live)} tokens, the most a user may have "
+                            f"(LESTO_MAX_TOKENS_PER_USER={core.MAX_TOKENS_PER_USER}); revoke one first",
+                       code="conflict")
+    tx.tokens.prune_dead(user["id"], at, DEAD_TOKEN_TAIL)  # same transaction: a failed create deletes nothing
+    secret = new_secret()
+    tid = tx.tokens.create(name, token_hash(secret), b["scope"], user["username"], now(), expires, ctx.agent,
+                           user_id=user["id"])
+    row = next(r for r in tx.tokens.list_for_user(user["id"]) if r["id"] == tid)
+    accounts.record_token_created(tx, row, user["username"], now())
+    core.log(f"user '{user['username']}' created their token {tid} (scope {b['scope']})")
+    return Reply(201, dict(token_v1(row, user["username"]), secret=secret), location(f"{BASE}/me/tokens/{tid}"))
+
+
+def revoke_my_token(ctx, tx, req):
+    """Revoke one of the caller's own tokens, also the one this request came with. Someone else's id is a 404,
+    like an id that doesn't exist."""
+    ident, tid = _as_user(ctx), req.params["id"]
+    mine = re.fullmatch(r"[1-9][0-9]{0,9}", tid) and next(
+        (r for r in tx.tokens.list_for_user(ident.user_id) if r["id"] == int(tid)), None)
+    if not mine or not tx.tokens.revoke(int(tid), now()):
+        raise ApiError(404, f"token '{tid}' not found", code="not_found")
+    accounts.record_token_revoked(tx, mine, ident.username, now())
+    core.log(f"user '{ident.username}' revoked their token {tid}")
+    return Reply(204)
+
+
+def end_my_other_sessions(ctx, tx, req):
+    """Sign out everywhere else: every session of the caller ends except the one this request came with."""
+    ident = _as_user(ctx)
+    _session_only(ident, "ending your other sessions")
+    ended = tx.sessions.delete_for_user(ident.user_id, except_id=ident.session_id)
+    user = tx.users.by_id(ident.user_id)
+    if user is not None:
+        accounts.record_sessions_revoked(tx, user, ended, now())
+    core.log(f"user '{ident.username}' ended their {ended} other session(s)")
+    return Reply(204)
+
+
+def end_user_sessions(ctx, tx, req):
+    """An admin signs a user out everywhere: all of that user's sessions end. Tokens are not touched."""
+    with _account_errors():
+        user = accounts.find_user(tx, req.params["username"])
+    ended = tx.sessions.delete_for_user(user["id"])
+    accounts.record_sessions_revoked(tx, user, ended, now())
+    core.log(f"{ctx.principal} ended the {ended} session(s) of user '{user['username']}'")
+    return Reply(204)
 
 
 # ---------------------------------------------------------------- people and project owners (TKT-231)
@@ -1201,6 +1487,13 @@ def create_backup(ctx, tx, req):
     return Reply(201, _backup_item(folder / name))
 
 
+def _as_stored(resource, field):
+    """`resource` with the attribution in `field` as it is stored: {"principal", "agent"}, no `display` or `service`. The
+    export is a document of the data, written once and read back later; `display` is how a response shows it."""
+    by = resource[field]
+    return dict(resource, **{field: {"principal": by["principal"], "agent": by["agent"]}})
+
+
 def export_all(ctx, tx, req):
     projects = []
     for p in tx.projects.list_by_key():
@@ -1213,15 +1506,17 @@ def export_all(ctx, tx, req):
         while True:
             page = tx.pages.tickets(p["id"], None, "number", cursor, 200)
             for r in page["items"]:
-                t = ticket_v1(r, p["key"], statuses)
-                t["comments"] = [comment_row_v1(c, t["key"]) for c in _all(tx.comments.page, r["id"])]
-                t["history"] = [history_v1(h) for h in _all(tx.history.page, r["id"])]
+                t = _as_stored(ticket_v1(r, p["key"], statuses), "created_by")
+                t["comments"] = [_as_stored(comment_row_v1(c, t["key"]), "author")
+                                 for c in _all(tx.comments.page, r["id"])]
+                t["history"] = [_as_stored(history_v1(h), "actor") for h in _all(tx.history.page, r["id"])]
                 tickets.append(t)
             cursor = page["next_cursor"]
             if cursor is None:
                 break
         d["tickets"] = tickets
-        d["releases"] = [release_v1(r) for r in tx.releases.list_v1(p["id"], released_status(tx, p))]
+        d["releases"] = [_as_stored(release_v1(r), "created_by")
+                         for r in tx.releases.list_v1(p["id"], released_status(tx, p))]
         projects.append(d)
     workflows = tx.workflows.list_by_id()
     versions = tx.versions.of("workflows", [w["id"] for w in workflows])
@@ -1282,7 +1577,7 @@ ROUTES = [
     Route("GET", f"{BASE}/workflows/{{id}}", "read", get_workflow, tx="read"),
     Route("PATCH", f"{BASE}/workflows/{{id}}", "admin", update_workflow),
     Route("DELETE", f"{BASE}/workflows/{{id}}", "admin", delete_workflow, (ACTOR,), status=204),
-    Route("GET", f"{BASE}/tokens", "admin", list_tokens, LIST, tx="read"),
+    Route("GET", f"{BASE}/tokens", "admin", list_tokens, (Param("user", max_length=60),) + LIST, tx="read"),
     Route("POST", f"{BASE}/tokens", "admin", create_token, status=201, idempotent=False),
     Route("DELETE", f"{BASE}/tokens/{{id}}", "admin", revoke_token, (ACTOR,), status=204),
     # accounts (TKT-243, ADR-0017 §10). session and me/password open their own transactions (tx "none") after
@@ -1291,10 +1586,17 @@ ROUTES = [
     Route("DELETE", f"{BASE}/session", "none", delete_session, tx="none", status=204),
     Route("GET", f"{BASE}/me", "read", get_me, tx="read"),
     Route("POST", f"{BASE}/me/password", "read", change_my_password, tx="none", status=204, idempotent=False),
+    # own tokens and sessions (TKT-295): scope read, so every role; the handlers need a user, and a session
+    # where the design says so. me/tokens stores no Idempotency-Key: the answer holds the secret.
+    Route("GET", f"{BASE}/me/tokens", "read", list_my_tokens, LIST, tx="read"),
+    Route("POST", f"{BASE}/me/tokens", "read", create_my_token, status=201, idempotent=False),
+    Route("DELETE", f"{BASE}/me/tokens/{{id}}", "read", revoke_my_token, (ACTOR,), status=204),
+    Route("DELETE", f"{BASE}/me/sessions", "read", end_my_other_sessions, (ACTOR,), status=204),
     Route("GET", f"{BASE}/users", "admin", list_users, LIST, tx="read"),
     Route("POST", f"{BASE}/users", "admin", create_user, status=201, prepare=prepare_user, idempotent=False),
     Route("PATCH", f"{BASE}/users/{{username}}", "admin", update_user, prepare=prepare_user_update,
           idempotent=False),
+    Route("DELETE", f"{BASE}/users/{{username}}/sessions", "admin", end_user_sessions, (ACTOR,), status=204),
     # people and project owners (TKT-231): notification recipients; admin only (chat ids)
     Route("GET", f"{BASE}/people", "admin", list_people, LIST, tx="read"),
     Route("POST", f"{BASE}/people", "admin", create_person, status=201),
@@ -1363,7 +1665,14 @@ NO_CREDENTIALS = "this server requires a login or a token: Authorization: Bearer
 PASSWORD_CHANGE_ROUTES = (get_me, change_my_password)
 
 
-def authenticate(headers, request_id, method="GET", peer=None):
+def no_credentials(ctx):
+    """The 401 for a caller without a scope: a login or a token is needed, or (TKT-328) token-free mode would have
+    answered but the request came through a proxy, and then the message says what the operator has to set."""
+    proxied = ctx.auth is not None and ctx.auth.proxied
+    return unauthenticated(accounts.PROXIED_MESSAGE if proxied else NO_CREDENTIALS)
+
+
+def authenticate(headers, request_id, method="GET", peer=None, request_version=None):
     """A.1 step 6, for v1 and the legacy /api: the principal and scope of this request (ADR-0017 §6).
 
     1. Any Authorization header is checked, on every route (token-free ones included): one header, the Bearer
@@ -1375,7 +1684,10 @@ def authenticate(headers, request_id, method="GET", peer=None):
        role change apply to this request. A cookie that names no live session is ignored (browsers keep stale
        ones). A request with a session that is not a GET must come from this site (ADR-0017 §5), else 403.
     3. Else token-free mode where it holds (core.auth_required() is false: a loopback bind, no user yet): the
-       caller is `local` with admin scope.
+       caller is `local` with admin scope, unless the request looks proxied (TKT-328, accounts.looks_proxied: a
+       forwarding header, or a request line that isn't HTTP/1.1, which is `request_version`; None for a caller
+       that has none). Then it is anonymous, as in 4, and the 401 says to set LESTO_PUBLIC_URL. `tailscale
+       serve` is the exception: its Host is the tailnet name.
     4. Else anonymous (scope None): the pipeline answers 401 on every route that needs a scope.
     Uses are noted in memory; last_used_at and last_seen_at are flushed later."""
     def context(principal, scope, identity):
@@ -1417,18 +1729,60 @@ def authenticate(headers, request_id, method="GET", peer=None):
                                 must_change=bool(session["must_change_password"])))
     if core.auth_required():
         return context(None, None, Identity("anonymous"))
+    host = headers.get("Host")
+    signal = accounts.looks_proxied(headers, request_version, host, core.PUBLIC_URL_PARTS)
+    if signal is not None:
+        core.PROXIED_LOG.note(signal, host)
+        return context(None, None, Identity("anonymous", proxied=signal))
     return context("local", "admin", Identity("none"))
+
+
+def _rate_limited(verdict, quota):
+    """Note the bucket's numbers for the response headers; 429 rate_limited + Retry-After when it is empty."""
+    if verdict is None:
+        return
+    if not verdict.allowed:
+        raise ApiError(429, verdict.message(), code="rate_limited", headers=verdict.headers())
+    quota.clear()
+    quota.update(verdict.headers())
+
+
+def limit_address(headers, peer, quota):
+    """TKT-111 (ADR-0009 §10), for v1 and the legacy /api, before authenticate(): one request from this client
+    address's bucket, a flood guard. Nothing here touches the database, so a flood of bad tokens costs a
+    dictionary lookup. The address is the peer, or behind a trusted proxy what X-Forwarded-For says
+    (accounts.client_address: a header from anyone else is ignored). Not counted: a request from this machine
+    itself that presents no credentials, which in token-free mode is the `local` caller."""
+    limiter = core.RATE_LIMITER
+    if not limiter.limits("addr"):
+        return
+    client = accounts.client_address(peer, headers.get_all("X-Forwarded-For") or [], core.TRUSTED_PROXIES)
+    if (ratelimit.is_loopback(client) and not headers.get_all("Authorization")
+            and accounts.cookie_value(headers, core.secure_cookies()) is None):
+        return
+    _rate_limited(limiter.check(ratelimit.address_key(client), "addr"), quota)
+
+
+def limit_principal(ctx, method, quota):
+    """After authenticate(): one request from the principal's read or write bucket. A token or a session has one;
+    the `local` caller of token-free mode and an anonymous caller have none."""
+    if ctx.auth is None or ctx.auth.via not in ("token", "session") or not ctx.principal:
+        return
+    kind = ratelimit.request_class(method)
+    _rate_limited(core.RATE_LIMITER.check(ratelimit.principal_key(ctx.principal, kind), kind), quota)
 
 
 def require_same_origin(headers, what="a change made with a session cookie"):
     """ADR-0017 §5, CSRF without a token: a cookie is ambient, so a write that rides on one must say it comes
-    from this site: `Sec-Fetch-Site: same-origin` where the browser sends it, else an `Origin` on the Host
-    allow-list. (A Bearer token is not ambient and needs neither.)"""
+    from this site: `Sec-Fetch-Site: same-origin` where the browser sends it, else an `Origin` that is this site's
+    by scheme, host and port (TKT-258: the origin of LESTO_PUBLIC_URL, or an allowed host with the request's own
+    scheme and port; the host alone let another port or plain http on the same name pass). (A Bearer token is not
+    ambient and needs neither.)"""
     site, origin = headers.get("Sec-Fetch-Site"), headers.get("Origin")
     if site is not None:
         ok = site.strip().lower() == "same-origin"
     else:
-        ok = origin is not None and core.host_allowed(urlparse(origin).netloc)
+        ok = origin is not None and core.origin_is_this_site(origin, headers.get("Host"))
     if not ok:
         raise ApiError(403, f"{what} must come from this site (Origin or Sec-Fetch-Site: same-origin)",
                        code="origin_not_allowed")
@@ -1512,14 +1866,15 @@ def encode(payload):
     return payload if isinstance(payload, bytes) else json.dumps(payload, indent=1).encode()
 
 
-def handle(method, target, headers, rfile, peer=None):
+def handle(method, target, headers, rfile, peer=None, request_version=None):
     """One v1 request, start to end (A.1). Returns an Outcome for the transport to send: status, body bytes and
-    headers (API-Version and Request-Id are added by the transport)."""
+    headers (API-Version and Request-Id are added by the transport). `request_version` is the request line's
+    ("HTTP/1.1"), which token-free mode looks at (TKT-328)."""
     request_id = core.new_request_id()
     url = urlparse(target)
-    state = {"body_read": False}
+    state = {"body_read": False, "quota": {}}
     try:
-        out = _pipeline(method, url, headers, rfile, request_id, state, peer)
+        out = _pipeline(method, url, headers, rfile, request_id, state, peer, request_version)
     except ApiError as e:
         out = Outcome(e.v1_status or e.status, encode(e.v1_body(request_id)), dict(e.headers))
     except InvalidCursor as e:
@@ -1538,6 +1893,9 @@ def handle(method, target, headers, rfile, peer=None):
         out = Outcome(500, encode(ApiError(500, "internal error", code="internal_error").v1_body(request_id)))
     if out.status >= 400 and not state["body_read"] and _declared_length(headers):
         out.close = True  # an unread body must not be parsed as the next request
+    if out.status != 429 or "RateLimit-Limit" in out.headers:  # not on the login throttle's 429: another counter
+        for name, value in state["quota"].items():  # the quota left, on every response a bucket counted (TKT-111)
+            out.headers.setdefault(name, value)
     out.headers["Request-Id"] = request_id
     return out
 
@@ -1566,7 +1924,7 @@ def _read_body(method, headers, rfile, state):
     return length
 
 
-def _pipeline(method, url, headers, rfile, request_id, state, peer=None):
+def _pipeline(method, url, headers, rfile, request_id, state, peer=None, request_version=None):
     # 1. Host allow-list; Origin on writes (TKT-51)
     if not core.host_allowed(headers.get("Host")):
         raise ApiError(403, "host not allowed; add it to LESTO_ALLOWED_HOSTS", code="host_not_allowed")
@@ -1576,6 +1934,10 @@ def _pipeline(method, url, headers, rfile, request_id, state, peer=None):
             raise ApiError(403, "origin not allowed", code="origin_not_allowed")
     # 2-3. route, method
     route, params = match(ROUTES, method, url.path)
+    # rate limit, the client address (TKT-111): before anything is read from the request body or the database
+    limited = route.handler is not get_health
+    if limited:
+        limit_address(headers, peer, state["quota"])
     # 4. framing; 5. media type
     length = _read_body(method, headers, rfile, state)
     has_body = method in ("POST", "PATCH", "PUT")
@@ -1584,10 +1946,12 @@ def _pipeline(method, url, headers, rfile, request_id, state, peer=None):
         if ctype != "application/json":
             raise ApiError(415, "writes need Content-Type: application/json", code="unsupported_media_type")
     # 6. authentication; 7. scope
-    ctx = authenticate(headers, request_id, method, peer)
+    ctx = authenticate(headers, request_id, method, peer, request_version)
+    if limited and route.handler is not create_session:  # rate limit, the principal; a login has its own throttle
+        limit_principal(ctx, method, state["quota"])
     if not scope_allows(ctx.scope, route.scope):
         if ctx.scope is None:  # a login or a token is required and neither was sent
-            raise unauthenticated(NO_CREDENTIALS)
+            raise no_credentials(ctx)
         raise ApiError(403, f"this needs the {route.scope} scope", code="insufficient_scope", scope=route.scope)
     require_password_changed(ctx, route)
     # 8. query parameters

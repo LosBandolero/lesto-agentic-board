@@ -223,7 +223,7 @@ class Recipe1(GuideCase):
                          ("Nightly build failed (4711)", "bug", "high", ["ci"],
                           "Build log: https://ci.example.com/builds/4711"))
         self.assertIsNone(t["assignee"], "unassigned is null")
-        self.assertEqual(t["created_by"], {"principal": "ci-nightly", "agent": "ci-nightly"})
+        self.assertEqual(t["created_by"], {"principal": "ci-nightly", "agent": "ci-nightly", "display": "ci-nightly", "service": True})
 
     def test_python_alone(self):
         r = self.run_py(block("### Recipe 1/python0"), PIPELINE_ID="99", BUILD_URL="https://ci.example.com/99")
@@ -252,7 +252,7 @@ class Recipe2(GuideCase):
         self.assertEqual([c["body"] for c in comments], ["Deployed to staging: https://staging.example.com/r/88"])
         feed = self.events(after=cursor, subject="ticket:TKT-1")
         self.assertEqual([e["type"] for e in feed], ["ticket.moved", "comment.created"])
-        self.assertEqual(feed[0]["actor"], {"principal": "deployer", "agent": "deploy"})
+        self.assertEqual(feed[0]["actor"], {"principal": "deployer", "agent": "deploy", "display": "deploy", "service": True})
 
     def test_python_moves_warns_and_refuses(self):
         r = self.run_py(block("### Recipe 2/python0"), **self.deploy("TKT-2"))
@@ -386,7 +386,7 @@ class Recipe6(GuideCase):
         self.assertEqual(self.ticket("TKT-1")["status"], "backlog")
         moved = [e for e in self.events(after=cursor) if e["type"] == "ticket.moved"]
         self.assertEqual([(e["subject"]["key"], e["actor"]) for e in moved],
-                         [("TKT-3", {"principal": "agent-remote-1", "agent": "backend-developer"})])
+                         [("TKT-3", {"principal": "agent-remote-1", "agent": "backend-developer", "display": "backend-developer", "service": True})])
         self.run_sh(block("### Recipe 6/sh0"))
         self.assertEqual(self.ticket("TKT-2")["status"], "in_progress")
         r = self.run_sh(block("### Recipe 6/sh0"))
@@ -443,7 +443,7 @@ class CiSnippets(GuideCase):
         self.assertEqual([t["key"] for t in self.tickets()], ["TKT-1"])
         t = self.ticket("TKT-1")
         self.assertEqual((t["title"], t["type"], t["description"]), ("Build failed on main", "bug", run_url))
-        self.assertEqual(t["created_by"], {"principal": "ci-github", "agent": "github-actions"})
+        self.assertEqual(t["created_by"], {"principal": "ci-github", "agent": "github-actions", "display": "github-actions", "service": True})
 
     def test_gitlab_release_on_a_tag(self):
         self.token = self.make_token("ci-gitlab", "write")

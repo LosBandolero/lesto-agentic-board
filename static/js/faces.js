@@ -210,8 +210,19 @@ function avatarHtml(name, size = 24, badge = size >= 30, people = state.PEOPLE) 
   return `<svg class="face" width="${size}" height="${size}" viewBox="0 0 40 40" role="img" aria-label="${tip}" data-face="${esc(name)}">${title}<use href="#${faceId(name, a.face, size <= 24)}"/>${mark}</svg>`;
 }
 
-/** @param {string} who @param {People} people @param {string} fallback */
-function whoHtml(who, people, fallback) {
+/** The small mark after a name that was written through a service token (TKT-320): the agent named itself, the
+ * token is what the server checked. '' without a token. @param {string | null | undefined} token */
+function tokenMarkHtml(token) {
+  if (!token) return '';
+  const tip = esc(`Through the service token “${token}”: the name is the one the agent gave itself`);
+  return `<i class="via-token" title="${tip}" aria-label="${tip}"></i>`;
+}
+
+/** A face and a name. `label` (TKT-320: people.js shownAs under accounts) is the name as given: `who` then only
+ * picks the face, and no agent's name is read from it.
+ * @param {string} who @param {People} people @param {string} fallback @param {string} [label] */
+function whoHtml(who, people, fallback, label) {
+  if (label) return (who ? avatarHtml(who, 20, false, people) : '') + `<span title="${esc(label)}">${esc(label)}</span>`;
   const a = personIn(people, who);
   return (who && who !== 'web' ? avatarHtml(who, 20, false, people) : '') + `<span title="${esc(who || '')}">${esc(a ? a.name : (who || fallback))}</span>`;
 }
@@ -251,6 +262,6 @@ function nowOn(name) {
 }
 
 export {
-  AVATAR_COLORS, FACE_STYLES, faceTraits, buildAvatars, faceSymbol, useFaces, avatarHtml, whoHtml, bustCard,
+  AVATAR_COLORS, FACE_STYLES, faceTraits, buildAvatars, faceSymbol, useFaces, avatarHtml, whoHtml, tokenMarkHtml, bustCard,
   faceCardHtml, nowOn,
 };

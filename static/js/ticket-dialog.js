@@ -4,10 +4,10 @@
 import { state } from './state.js';
 import { $, PHONE, esc, fmt, fmtAge, isActive, isFinished, pq, statusColor, wfStatuses } from './util.js';
 import { md } from './markdown.js';
-import { peopleOf, personIn, speaker } from './people.js';
-import { avatarHtml, bustCard } from './faces.js';
+import { peopleOf, personIn, shownAs } from './people.js';
+import { avatarHtml, bustCard, tokenMarkHtml } from './faces.js';
 import { typeIcon } from './cards.js';
-import { actorName, api, getTicketDetail, newIdempotencyKey } from './api.js';
+import { actorName, actorOf, api, getTicketDetail, newIdempotencyKey } from './api.js';
 import { can, webActor } from './session.js';
 import { describe } from './feed.js';
 import { epicName, loadBoard, loadProjects } from './board.js';
@@ -19,16 +19,17 @@ import { epicName, loadBoard, loadProjects } from './board.js';
 // change history folded into one summary line.
 /** @param {HistoryEntry} h @param {People} people */
 function historyLine(h, people) {
-  const e = { ticket: '', field: h.field, old: h.old, new: h.new }, actor = actorName(h.actor);
-  return `${esc(personIn(people, actor)?.name || actor || 'someone')}: ${describe(e)}`;
+  const e = { ticket: '', field: h.field, old: h.old, new: h.new };
+  const by = actorOf(h.actor);
+  return `${esc(shownAs(by, '', people).name || 'someone')}${tokenMarkHtml(by.token)}: ${describe(e)}`;
 }
 /** @param {Pick<TicketDetail, 'key' | 'comments' | 'history'>} t */
 function commentsHtml(t) {
   const people = peopleOf(t.key), n = t.comments.length, hist = t.history.slice().reverse();
   const comments = t.comments.slice().reverse().map(c => {
-    const who = speaker(actorName(c.author), c.body, people), a = personIn(people, who);
-    const face = who && who !== 'web' ? avatarHtml(who, 34, false, people) : '<span class="face-empty"></span>';
-    return `<div class="comment"><span class="cm-face">${face}</span><div><div class="who"><b title="${esc(who)}">${esc(a ? a.name : (who || 'anonymous'))}</b>${a ? `<span>${esc(a.alias || who)}</span>` : ''}<em>${fmt(c.created_at)}</em></div><div class="body md">${md(c.body)}</div></div></div>`;
+    const by = actorOf(c.author), shown = shownAs(by, c.body, people), who = shown.who, a = shown.person;
+    const face = shown.face ? avatarHtml(who, 34, false, people) : '<span class="face-empty"></span>';
+    return `<div class="comment"><span class="cm-face">${face}</span><div><div class="who"><b title="${esc(by.account ? shown.name : who)}">${esc(shown.name || 'anonymous')}</b>${a ? `<span>${esc(a.alias || who)}</span>` : ''}${tokenMarkHtml(by.token)}<em>${fmt(c.created_at)}</em></div><div class="body md">${md(c.body)}</div></div></div>`;
   }).join('');
   const last = hist[0], ago = last ? fmtAge(Math.max(0, Date.now() - Date.parse(last.created_at))) : '';
   return `<label class="sec">Thread${n ? ` <span class="count">· ${n} · newest first</span>` : ''}</label>

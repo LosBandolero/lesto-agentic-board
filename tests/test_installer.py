@@ -15,6 +15,7 @@ without a migration (rollback or not), --dry-run, --unattended, the first admin 
 interrupted run, the semver comparison, and the macOS stubs. The script is also linted (shellcheck when installed,
 bash -n always) and its shape checked (all paths in the one block, the flags, no placeholder mark).
 """
+from datetime import datetime, timedelta, timezone
 import importlib.machinery
 import importlib.util
 import json
@@ -38,6 +39,16 @@ WRAPPER = ROOT / "packaging" / "lesto"
 BASH = shutil.which("bash")
 BEGIN, END = "# BEGIN FIXED PATHS", "# END FIXED PATHS"
 OLD, NEW = "1.0.0", "1.0.1"
+
+
+def bundled_python(guard=""):
+    """The fake tree's python/bin/python3: the test's interpreter. The real bundled Python has the `lesto` package
+    in its site-packages, so `python3 -I -c 'from lesto import ...'` works there; here `-I -c CODE` gets this
+    checkout appended to sys.path, which -I would otherwise leave out."""
+    return (f'#!/bin/sh\n{guard}if [ "$1" = -I ] && [ "$2" = -c ]; then code=$3; shift 3\n'
+            f'    exec "{sys.executable}" -I -c \'import sys; sys.path.append(sys.argv.pop(1)); '
+            f'exec(compile(sys.argv.pop(1), "<-c>", "exec"))\' "{ROOT}" "$code" "$@"\nfi\n'
+            f'exec "{sys.executable}" "$@"\n')
 
 
 def fixed_block(text):
@@ -213,7 +224,7 @@ def main():
                     print("refusing", file=sys.stderr); return scn["service_install_rc"]
                 os.makedirs(os.path.dirname(unit), exist_ok=True)
                 with open(unit, "w") as f:
-                    f.write("# lesto packaged install: /opt/lesto (written by lesto service %s)\n[Unit]\n" % VER)
+                    f.write("# lesto packaged install: %s (written by lesto service %s)\n[Unit]\n" % (rd("opt_path"), VER))
             elif not os.path.exists(unit):
                 return 2
             boot(restart=sub != "start")
@@ -229,19 +240,40 @@ def main():
             reason = argv[argv.index("--reason") + 1]
             open(os.path.join(d, "lesto-%s-20261117-120000.db" % reason), "w").write("snapshot")
         return rc
+    if cmd == "setup" and "--first-admin" in argv:
+        rc = scn.get("admin_rc", 0)
+        print("FIRST-ADMIN STEP" if rc == 0 else "error: no", file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
     if cmd == "setup":
         rc = scn.get("setup_rc", 0)
         if rc == 0:
             lines = ["# written by lesto setup (fake)", "LESTO_PORT=" + rd("port")]
             if scn.get("bind") == "all":
                 lines += ["LESTO_HOST=0.0.0.0", "LESTO_ALLOW_REMOTE=1"]
+            # access, as the real wizard writes it since TKT-335: accounts unless the answer was local-only (which
+            # network all refuses). `config_lines` replaces the line, for hand-edited shapes (TKT-336).
+            if "config_lines" not in scn and (scn.get("access", "accounts") == "accounts" or scn.get("bind") == "all"):
+                lines += ["LESTO_AUTH=accounts"]
             if scn.get("postgres"):
                 lines += ["LESTO_DATABASE_URL=postgresql://lesto@db.example/lesto"]
+            lines += scn.get("config_lines", [])
             os.makedirs(os.path.dirname(rd("config_path")), exist_ok=True)
             open(rd("config_path"), "w").write("\n".join(lines) + "\n")
         else:
             print("wizard: refused", file=sys.stderr)
         return rc
+    if cmd == "token" and argv[1:2] == ["list"]:
+        if scn.get("token_list_rc"):
+            print("error: no", file=sys.stderr); return scn["token_list_rc"]
+        if "--json" not in argv:
+            print("the table for people: install.sh must not read it", file=sys.stderr); return 64
+        rows = list(scn.get("token_list", []))
+        try:
+            rows += [json.loads(x) for x in open(os.path.join(STATE, "tokens")).read().splitlines()]
+        except OSError:
+            pass
+        print(scn.get("token_list_raw") or json.dumps(rows))
+        return 0
     if cmd == "token":
         rc = scn.get("token_rc", 0)
         if rc:
@@ -249,6 +281,8 @@ def main():
         swap = scn.get("token_swap")       # [name, target]: the name becomes a link while the token is made
         if swap:
             os.unlink(swap[0]); os.symlink(swap[1], swap[0])
+        with open(os.path.join(STATE, "tokens"), "a") as f:     # what `lesto token list --local --json` then lists
+            f.write(json.dumps({{"id": 1, "name": "admin", "scope": "admin", "state": "live"}}) + "\n")
         print("created token 1 'admin' (admin) in x. The secret is shown only now:", file=sys.stderr)
         print(scn.get("token_secret", "lt_SECRET_VALUE")); return 0
     return 64
@@ -267,6 +301,7 @@ STUBS = {
     "userdel": 'echo "userdel $*" >> "$FAKE_STATE/stubs.log"; eval "last=\\${$#}"; rm -f "$FAKE_STATE/passwd-$last"\n',
     "groupdel": 'echo "groupdel $*" >> "$FAKE_STATE/stubs.log"; eval "last=\\${$#}"; rm -f "$FAKE_STATE/group-$last"\n',
     "systemctl": 'echo "systemctl $*" >> "$FAKE_STATE/stubs.log"\n',
+    "sudo": 'exec "$@"\n',     # only for the lines a refusal prints, which the tests run as printed (TKT-338)
 }
 
 
@@ -300,7 +335,8 @@ class InstallerCase(unittest.TestCase):
         self.addCleanup(self.kill_servers)
         for name, text in {"port": str(self.port), "data_dir": str(self.root / "var/lib/lesto"),
                            "config_path": str(self.root / "etc/lesto/config.env"),
-                           "unit_path": str(self.root / "etc/systemd/system/lesto.service"), "rev": "r1"}.items():
+                           "unit_path": str(self.root / "etc/systemd/system/lesto.service"), "rev": "r1",
+                           "opt_path": str(self.root / "opt/lesto")}.items():   # the marker names the tree (TKT-333)
             (self.state / name).write_text(text)
         self.scenario({})
         self.opt = self.root / "opt" / "lesto"
@@ -309,6 +345,8 @@ class InstallerCase(unittest.TestCase):
         self.data = self.root / "var" / "lib" / "lesto"
         self.log = self.root / "var" / "log" / "lesto"
         self.token_file = self.root / "etc" / "lesto" / "admin-token"
+        self.venv = self.root / "opt" / "lesto-venv"
+        self.bin_link = self.root / "usr" / "local" / "bin" / "lesto"
 
     # --- fixtures
     def kill_servers(self):
@@ -342,7 +380,7 @@ class InstallerCase(unittest.TestCase):
         py = d / "python" / "bin" / "python3"
         # built outside the f-string: a backslash in an f-string expression is a SyntaxError before Python 3.12
         guard = "" if python_ok else 'case "$*" in *sqlite3*) echo ImportError: GLIBC_2.38 not found >&2; exit 1;; esac; '
-        py.write_text(f'#!/bin/sh\n{guard}exec "{sys.executable}" "$@"\n')
+        py.write_text(bundled_python(guard))
         os.chmod(py, 0o755)   # unzip keeps the bit; the preflight runs it in place
         (d / "python" / "lib" / "mod.py").write_text("x = 1\n")
         os.chmod(d / "python" / "lib" / "mod.py", 0o666)
@@ -369,7 +407,7 @@ class InstallerCase(unittest.TestCase):
         if postgres:
             lines += ["LESTO_DATABASE_URL=postgresql://lesto@db.example/lesto"]
         self.config.write_text("\n".join(lines) + "\n")
-        self.unit.write_text(f"# lesto packaged install: /opt/lesto (written by lesto service {version})\n[Unit]\n")
+        self.unit.write_text(f"# lesto packaged install: {self.opt} (written by lesto service {version})\n[Unit]\n")
         self.data.mkdir(parents=True)
         if db:
             (self.data / "lesto.db").write_text("the board\n")
@@ -387,12 +425,95 @@ class InstallerCase(unittest.TestCase):
         (self.state / "calls.log").unlink(missing_ok=True)   # the fixture's own calls are not the test's
         (self.state / "stubs.log").unlink(missing_ok=True)
 
+    def venv_unit_text(self, prefix=None, version=OLD):
+        """The unit `lesto service install` writes from a pip virtual environment: the same marker words, another path."""
+        prefix = prefix or self.venv
+        return (f"# lesto packaged install: {prefix} (written by lesto service {version}). Settings: {self.config}\n"
+                f"[Unit]\nDescription=Lesto\n[Service]\nExecStart={prefix}/bin/python3 -I -m lesto serve\n")
+
+    def venv_install(self, version=OLD, running=True, unit=True, link=True):
+        """A machine set up by the pip route (TKT-310): a root-made venv next to where the zip would go, its unit,
+        its /usr/local/bin/lesto, the shared settings and data, and (running) its server answering on the port."""
+        z = self.zip(version, name=f"venv-{version}")
+        shutil.rmtree(self.venv, ignore_errors=True)
+        shutil.copytree(z, self.venv, symlinks=True)
+        (self.venv / "install.sh").unlink()
+        os.chmod(self.venv / "bin" / "lesto", 0o755)
+        self.config.parent.mkdir(parents=True, exist_ok=True)
+        self.config.write_text(f"LESTO_PORT={self.port}\n")
+        self.data.mkdir(parents=True, exist_ok=True)
+        (self.data / "lesto.db").write_text("the board\n")
+        self.log.mkdir(parents=True, exist_ok=True)
+        (self.state / "passwd-lesto").write_text("")
+        (self.state / "group-lesto").write_text("")
+        self.unit.write_text(self.venv_unit_text(version=version))
+        self.bin_link.parent.mkdir(parents=True, exist_ok=True)
+        self.bin_link.unlink(missing_ok=True)
+        if link:
+            self.bin_link.symlink_to(self.venv / "bin" / "lesto")
+        if running:
+            subprocess.run([str(self.venv / "bin" / "lesto"), "service", "start"], check=True)
+        if not unit:
+            self.unit.unlink()
+        (self.state / "calls.log").unlink(missing_ok=True)
+        (self.state / "stubs.log").unlink(missing_ok=True)
+
+    def machine(self):
+        """What a refusal must leave exactly as it was: the unit, the command link, the trees, the settings, the data."""
+        def tree(p):
+            return sorted((str(x.relative_to(p)), x.read_bytes() if x.is_file() and not x.is_symlink() else None)
+                          for x in p.rglob("*")) if p.exists() else None
+        return {"unit": (self.unit.read_text(), os.stat(self.unit).st_mtime_ns, os.stat(self.unit).st_ino) if self.unit.exists() else None,
+                "link": os.readlink(self.bin_link) if os.path.islink(self.bin_link) else os.path.lexists(self.bin_link),
+                "opt": sorted(x.name for x in (self.root / "opt").iterdir()),
+                "zip tree": tree(self.opt), "venv": tree(self.venv), "settings": tree(self.config.parent),
+                "data": tree(self.data), "accounts": sorted(x.name for x in self.state.glob("*-lesto"))}
+
     def run_install(self, zipdir, *args, uid=0, uname_s="Linux", uname_m="x86_64", stdin=subprocess.DEVNULL):
         env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin", FAKE_STATE=self.state, FAKE_UID=uid,
                         FAKE_UNAME_S=uname_s, FAKE_UNAME_M=uname_m, HOME=self.tmp / "home")
         proc = subprocess.run([BASH, str(zipdir / "install.sh"), *args], env=env, cwd=self.tmp, stdin=stdin,
                               capture_output=True, text=True, timeout=90)
         return Run(proc, self)
+
+    # --- the steps of a refusal, as printed (TKT-338)
+    SHELL_ACTS_ON = set(";'\"()&|<>`$*?[]{}!\\~")
+
+    def printed_steps(self, r):
+        """The lines under "run these in this order:" exactly as printed, indentation included: a `# N. what for`
+        line, then the command on a line of its own. Checked here: the numbers count up from 1, every note is
+        followed by one command, and a note holds nothing a shell would act on if it were pasted too."""
+        lines = r.err.splitlines()
+        start = [i for i, l in enumerate(lines) if l.endswith("in this order:")]
+        self.assertEqual(len(start), 1, r.err)
+        block = []
+        for l in lines[start[0] + 1:]:
+            if not l.startswith("  "):
+                break
+            block.append(l)
+        self.assertTrue(block and len(block) % 2 == 0, r.err)
+        for n, (note, command) in enumerate(zip(block[::2], block[1::2]), 1):
+            self.assertTrue(note.startswith(f"  # {n}. "), note)
+            self.assertFalse(self.SHELL_ACTS_ON & set(note[3:]), note)
+            self.assertNotIn("#", command)
+            self.assertNotRegex(command, r"^\s*\d+\.", command)
+        return block
+
+    def steps(self, r):
+        """The commands of a refusal's steps, in order."""
+        return [l.strip() for l in self.printed_steps(r)[1::2]]
+
+    def run_printed(self, line):
+        """One printed line, whole and unedited, given to a shell as if pasted. `sudo` is a stub that runs the rest."""
+        env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin", FAKE_STATE=self.state, FAKE_UID=0, HOME=self.tmp / "home",
+                        TMPDIR=self.tmp)
+        proc = subprocess.run([BASH, "-c", line], env=env, cwd=self.tmp, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=90)
+        return Run(proc, self)
+
+    def run_all_printed(self, r):
+        """Every line of the block in order, notes included; the result of each."""
+        return [self.run_printed(line) for line in self.printed_steps(r)]
 
     # --- what happened
     def calls(self):
@@ -406,11 +527,18 @@ class InstallerCase(unittest.TestCase):
             a = c["argv"]
             if a[:1] == ["--version"]:
                 out.append(f"--version@{c['tree']}")
-            elif a[:1] in (["service"], ["db"], ["token"]):
+            elif a[:1] in (["service"], ["db"], ["token"]) or a[:2] == ["setup", "--first-admin"]:
                 out.append(" ".join(a[:2]))
             else:
                 out.append(a[0])
         return out
+
+    def token_calls(self):
+        """The tokens made (`token create`); looking for an existing one (`token list`) makes none."""
+        return [c for c in self.calls() if c["argv"][:2] == ["token", "create"]]
+
+    def list_calls(self):
+        return [c for c in self.calls() if c["argv"][:2] == ["token", "list"]]
 
     def stubs_log(self):
         p = self.state / "stubs.log"
@@ -554,12 +682,13 @@ class FreshInstall(InstallerCase):
         # the order: self-test of the new tree, wizard, service install; no stop, no snapshot on a fresh install
         v = self.verbs()
         self.assertEqual(v[0], f"--version@{NEW}")
-        self.assertEqual(v[1:], ["setup", "service install"])
+        # the wizard's default is accounts (TKT-335), so the first admin token is made too (TKT-336)
+        self.assertEqual(v[1:], ["setup", "service install", "token list", "token create", "setup --first-admin"])
         self.assertNotIn("snapshot", v)
         setup = [c for c in self.calls() if c["argv"][0] == "setup"][0]
         self.assertEqual(setup["argv"], ["setup", "--unattended"])
         # the service came up and the output says where things are
-        self.assertTrue(self.unit.read_text().startswith("# lesto packaged install: /opt/lesto"))
+        self.assertTrue(self.unit.read_text().startswith(f"# lesto packaged install: {self.opt} "))
         self.assertIn(f"http://127.0.0.1:{self.port}/", r.out)
         self.assertIn("claude mcp add --scope user lesto -- ", r.out)
         self.assertEqual(self.stubs_log().count("systemctl"), 0)
@@ -722,7 +851,7 @@ class LogFileLinks(InstallerCase):
         py = self.opt / "python" / "bin" / "python3"
         if not py.exists():
             py.parent.mkdir(parents=True)
-            py.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+            py.write_text(bundled_python())
             py.chmod(0o755)
         env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin", FAKE_STATE=self.state, FAKE_UID=0, HOME=self.tmp / "home")
         return subprocess.run([BASH, "-c", f'source "$1"; HOST_OS=linux; VERSION={NEW}; MODE=fresh; {snippet}', "x", str(script)],
@@ -1135,7 +1264,7 @@ class Refusals(InstallerCase):
         link.write_text("#!/bin/sh\n")
         r = self.run_install(self.zip(), "--yes")
         self.assertEqual(r.rc, 2)
-        self.assertIn("regular file", r.err)
+        self.assertIn(f"{link} exists and is a regular file, not a link to", r.err)
         self.assertEqual(link.read_text(), "#!/bin/sh\n")
 
     def test_an_installed_tree_without_a_version_is_refused(self):
@@ -1158,6 +1287,414 @@ class Refusals(InstallerCase):
         self.assertIn("TKT-199", r.err)
         self.assertEqual(self.calls(), [])
         self.assertFalse(self.opt.exists())
+
+
+class OtherRoute(InstallerCase):
+    """TKT-333 (ADR-0013, amendment of 2026-12-28). The zip route and the pip route never share a machine. The unit
+    of a pip virtual environment starts with the same words as the zip's (`# lesto packaged install:`) and names
+    another path; install.sh used to read the words only, so it replaced that unit and repointed
+    /usr/local/bin/lesto. It now reads the whole first line and the link's target, and refuses in the guards: before
+    the plan, the lock, the stop, the snapshot, the tree, the link and the wizard.
+
+    Proven here on a fake root: the refusal, its text, and that nothing on the machine changed and the other
+    install's server still answers. NOT proven here: a unit written by a real `lesto service install` under a real
+    systemd (packaging/lima/guest-pip-smoke.sh, step 10)."""
+
+    def assertRefusedForTheVenv(self, r, prefix=None):
+        prefix = prefix or self.venv
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(r.out, "", "refused before the plan: nothing on stdout")
+        self.assertIn("install.sh: refusing: this machine's Lesto service was installed from a pip virtual environment "
+                      f"({prefix})", r.err)
+        self.assertIn("The two routes do not share a machine.", r.err)
+        self.assertIn(f"sudo {prefix}/bin/lesto service uninstall", r.err)
+        self.assertIn(f"the data in {self.data} and {self.config.parent} stays", r.err)
+        self.assertIn(f"sudo {prefix}/bin/pip install --upgrade lesto", r.err)
+        self.assertTrue(r.err.rstrip().endswith("Nothing was changed."), r.err)
+
+    def assertUntouched(self, before):
+        self.assertEqual(self.machine(), before)
+        self.assertEqual(self.calls(), [])                       # no stop, no snapshot, no wizard, no service install
+        self.assertEqual(self.stubs_log(), [])                   # no account, no chown, no systemctl
+        self.assertFalse((self.root / "run" / "lesto-install.lock").exists())
+
+    def test_a_fresh_install_over_a_running_venv_service_is_refused_and_changes_nothing(self):
+        self.venv_install()
+        before = self.machine()
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertRefusedForTheVenv(r)
+        self.assertUntouched(before)
+        self.assertFalse(self.opt.exists())
+        self.assertEqual(os.readlink(self.bin_link), str(self.venv / "bin" / "lesto"))
+        self.assertIn(OLD, urlopen_health(self.port))            # the venv's server was never stopped
+
+    def test_a_stopped_venv_service_is_refused_the_same_way(self):
+        # the first shape of the ticket: `lesto service stop`, then install.sh replaced the unit
+        self.venv_install(running=False)
+        before = self.machine()
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertRefusedForTheVenv(r)
+        self.assertUntouched(before)
+        self.assertFalse(self.opt.exists())
+
+    def test_an_upgrade_and_a_repair_are_refused_before_the_service_is_stopped(self):
+        # a zip tree next to a venv's unit: what the old install.sh left on a machine with a running venv service
+        for mode, installed in (("upgrade", OLD), ("repair", NEW)):
+            with self.subTest(mode=mode):
+                self.kill_servers()
+                self.preinstall(installed)
+                self.unit.write_text(self.venv_unit_text())
+                before = self.machine()
+                r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                self.assertRefusedForTheVenv(r)
+                self.assertUntouched(before)
+                self.assertNothingChanged()
+                self.assertEqual(self.installed_version(), installed)
+                self.assertTrue((self.opt / "old-marker").exists())
+                self.assertEqual(list((self.data / "backups").glob("*")) if (self.data / "backups").exists() else [], [])
+                self.assertIn(installed, urlopen_health(self.port))
+
+    def test_reconfigure_and_an_interactive_run_are_refused_too(self):
+        self.venv_install()
+        before = self.machine()
+        for args in (("--reconfigure", "--yes"), ()):
+            with self.subTest(args=args):
+                self.assertRefusedForTheVenv(self.run_install(self.zip(NEW), *args))
+                self.assertUntouched(before)
+
+    def test_a_dry_run_is_refused_with_the_same_message_not_a_plan(self):
+        self.venv_install()
+        before = self.machine()
+        for uid in (0, 1000):
+            with self.subTest(uid=uid):
+                r = self.run_install(self.zip(NEW), "--dry-run", uid=uid)
+                self.assertRefusedForTheVenv(r)
+                self.assertNotIn("dry run", r.text)
+                self.assertUntouched(before)
+
+    def test_a_link_into_a_venv_without_a_unit_is_refused(self):
+        # `lesto service uninstall` removed the venv's unit; its command is still at /usr/local/bin/lesto
+        self.venv_install(running=False, unit=False)
+        before = self.machine()
+        target = self.venv / "bin" / "lesto"
+        for args in (("--unattended", "--yes"), ("--dry-run",)):
+            with self.subTest(args=args):
+                r = self.run_install(self.zip(NEW), *args)
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertEqual(r.out, "")
+                self.assertIn(f"install.sh: refusing: {self.bin_link} is a link to {target}, not to {self.opt}/bin/lesto", r.err)
+                self.assertIn(f"sudo rm {self.bin_link}", r.err)
+                self.assertIn("pip install --upgrade lesto", r.err)
+                self.assertTrue(r.err.rstrip().endswith("Nothing was changed."), r.err)
+                self.assertUntouched(before)
+                self.assertEqual(os.readlink(self.bin_link), str(target))
+                self.assertFalse(self.opt.exists())
+
+    def test_a_zip_unit_with_the_command_linked_elsewhere_is_refused(self):
+        self.preinstall(OLD)
+        self.bin_link.unlink()
+        self.bin_link.symlink_to(self.venv / "bin" / "lesto")    # dangling: the target need not exist to be refused
+        before = self.machine()
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(f"is a link to {self.venv}/bin/lesto", r.err)
+        self.assertUntouched(before)
+        self.assertIn(OLD, urlopen_health(self.port))
+
+    def test_a_link_that_only_resolves_to_the_tree_is_refused(self):
+        # readlink, not realpath: a link is this installer's only when its text is exactly /opt/lesto/bin/lesto
+        self.preinstall(OLD, running=False)
+        hop = self.tmp / "hop"
+        hop.symlink_to(self.opt / "bin" / "lesto")
+        for target in (hop, f"{self.opt}/bin/../bin/lesto", f"{self.opt}/bin/lesto/", "lesto"):
+            with self.subTest(target=str(target)):
+                self.bin_link.unlink()
+                os.symlink(str(target), self.bin_link)
+                r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn(f"{self.bin_link} is a link to {target}, not to", r.err)
+                self.assertEqual(os.readlink(self.bin_link), str(target))
+                self.assertEqual(self.calls(), [])
+
+    def test_only_the_exact_zip_path_is_accepted(self):
+        # the prefix-match traps: a path that starts with, contains or resolves to /opt/lesto is another install
+        for prefix in (f"{self.opt}-extra", f"{self.opt}/../x", f"{self.opt}/", f"{self.opt}/venv", f"{self.opt}.",
+                       f"/x{self.opt}", "/opt/lesto", str(self.opt).lower() if str(self.opt).lower() != str(self.opt) else "/OPT/LESTO"):
+            for tail in (" (written by lesto service 1.0.0)\n[Unit]\n", "\n[Unit]\n", ""):
+                with self.subTest(prefix=prefix, tail=tail):
+                    self.unit.write_text(f"# lesto packaged install: {prefix}{tail}")
+                    before = self.unit.read_text()
+                    r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                    self.assertRefusedForTheVenv(r, prefix)
+                    self.assertEqual(self.unit.read_text(), before)
+                    self.assertFalse(self.opt.exists())
+                    self.assertEqual(self.calls(), [])
+
+    def test_the_exact_zip_line_is_accepted_however_it_ends(self):
+        for tail in (" (written by lesto service 1.0.0). Settings: /etc/lesto/config.env\n[Unit]\n", "\n[Unit]\n", "", " \n"):
+            with self.subTest(tail=tail):
+                self.preinstall(OLD, running=False)
+                self.unit.write_text(f"# lesto packaged install: {self.opt}{tail}")
+                r = self.run_install(self.zip(NEW), "--dry-run")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertIn(f"{OLD} -> {NEW}", r.out)
+
+    def test_marker_words_elsewhere_or_without_a_path_are_a_foreign_file(self):
+        for text in (f"[Unit]\n# lesto packaged install: {self.opt}\n",          # not the first line
+                     f" # lesto packaged install: {self.opt}\n",                 # not at its start
+                     f"#lesto packaged install: {self.opt}\n",
+                     f"# lesto packaged install:{self.opt}\n",
+                     "# lesto packaged install: \n", "# lesto packaged install: relative/path\n", "", "\n"):
+            with self.subTest(text=text):
+                self.unit.write_text(text)
+                r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("was not written by lesto service", r.err)
+                self.assertEqual(self.unit.read_text(), text)
+                self.assertFalse(self.opt.exists())
+        self.unit.unlink()
+        for kind in ("directory", "dangling link"):
+            with self.subTest(kind=kind):
+                self.unit.mkdir() if kind == "directory" else self.unit.symlink_to(self.tmp / "nowhere")
+                r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("was not written by lesto service", r.err)
+                self.assertFalse(self.opt.exists())
+                self.unit.rmdir() if kind == "directory" else self.unit.unlink()
+
+    def test_a_unit_that_is_a_link_is_foreign_whatever_its_target_says(self):
+        # root may have linked the unit (systemctl link) to a file somebody else can write: its text proves nothing
+        target = self.tmp / "writable-by-someone.service"
+        for line, hop in ((f"# lesto packaged install: {self.opt} (written by lesto service {OLD})\n[Unit]\n", False),
+                          (f"# lesto packaged install: {self.opt}\n", True), (self.venv_unit_text(), False)):
+            for installed in (False, True):
+                with self.subTest(line=line, hop=hop, installed=installed):
+                    self.kill_servers()
+                    shutil.rmtree(self.opt, ignore_errors=True)
+                    self.bin_link.unlink(missing_ok=True)
+                    if installed:
+                        self.preinstall(OLD)
+                    self.unit.unlink(missing_ok=True)
+                    target.write_text(line)
+                    if hop:                                      # a link to a link to the file
+                        (self.tmp / "hop.service").unlink(missing_ok=True)
+                        (self.tmp / "hop.service").symlink_to(target)
+                        self.unit.symlink_to(self.tmp / "hop.service")
+                    else:
+                        self.unit.symlink_to(target)
+                    was = os.readlink(self.unit)
+                    for args in (("--unattended", "--yes"), ("--dry-run",)):
+                        r = self.run_install(self.zip(NEW), *args)
+                        self.assertEqual(r.rc, 2, r.text)
+                        self.assertEqual(r.out, "")
+                        self.assertIn(f"refusing: {self.unit} exists but was not written by lesto service", r.err)
+                        self.assertIn("Nothing was changed.", r.err)
+                        self.assertNotIn("virtual environment", r.err)
+                    self.assertTrue(self.unit.is_symlink())
+                    self.assertEqual(os.readlink(self.unit), was)
+                    self.assertEqual(target.read_text(), line)
+                    self.assertEqual(self.calls(), [])
+                    self.assertEqual(self.stubs_log(), [])
+                    if installed:
+                        self.assertEqual(self.installed_version(), OLD)
+                        self.assertIn(OLD, urlopen_health(self.port))
+                    else:
+                        self.assertFalse(self.opt.exists())
+
+    def test_a_path_with_other_characters_is_never_printed(self):
+        # the unit is root's file, but its text still goes to root's terminal: only SAFE_PREFIX characters do
+        esc = "\x1b[2J\x1b]0;owned\x07"
+        for prefix in (f"/opt/{esc}venv", "/opt/$(reboot)", "/opt/`id`", "/opt/a;b", "/opt/a\tb", "/opt/a\rb", "/opt/a'b",
+                       '/opt/a"b', "/opt/a\\b", "/opt/caf\u00e9", "/opt/a*"):
+            with self.subTest(prefix=prefix):
+                self.unit.write_text(f"# lesto packaged install: {prefix} (written by lesto service 1.0.0)\n[Unit]\n")
+                r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("installed from a pip virtual environment (an unreadable path)", r.err)
+                self.assertNotIn(prefix, r.text)
+                for piece in ("\x1b", "\x07", "reboot", "`", "a;b", "\t", "\r", "a'b", 'a"b', "\\", "caf", "a*"):
+                    self.assertNotIn(piece, r.text)
+                self.assertEqual(self.steps(r)[0], "sudo lesto service uninstall")     # the path is not in the command
+                self.assertIn("using the lesto command of that environment, whose path cannot be printed here",
+                              self.printed_steps(r)[0])
+                self.assertTrue(r.err.rstrip().endswith("Nothing was changed."))
+                self.assertFalse(self.opt.exists())
+        # a space ends the path, as in lesto/service.py: what is printed is the part before it, and only if plain
+        self.unit.write_text("# lesto packaged install: /opt/my venv\n")
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("virtual environment (/opt/my)", r.err)
+        # the link's target goes through the same filter
+        self.unit.unlink()
+        self.bin_link.parent.mkdir(parents=True, exist_ok=True)
+        os.symlink(f"/opt/{esc}venv/bin/lesto", self.bin_link)
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(f"{self.bin_link} is a link to an unreadable path, not to", r.err)
+        self.assertNotIn("\x1b", r.text)
+
+    def test_nothing_the_service_account_owns_decides(self):
+        # the data, settings and log directories may say anything: only the unit directory and the link are read
+        self.venv_install(running=False)
+        for d in (self.data, self.config.parent, self.log):
+            (d / "lesto.service").write_text(f"# lesto packaged install: {self.opt}\n")
+            (d / "route").write_text("zip\n")
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertRefusedForTheVenv(r)
+        text = INSTALL_SH.read_text()
+        a, b = text.index("# BEGIN ROUTE CHECK"), text.index("# END ROUTE CHECK")
+        for name in ("DATA_DIR", "CONF_DIR", "CONFIG", "LOG_DIR"):
+            self.assertNotIn(f"${name}", text[a:b])
+
+    def test_after_the_venv_service_and_link_are_removed_the_zip_installs_on_the_same_data(self):
+        self.venv_install()
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        # the FIRST refusal gives the whole sequence (the real-systemd run found the link step missing: the venv's
+        # `service uninstall` leaves its command, and the next install.sh refused a second time). Run it as printed:
+        z = self.tmp / "zips" / f"lesto-{NEW}-linux-x86_64"
+        self.assertEqual(self.steps(r), [f"sudo {self.venv}/bin/lesto service uninstall", f"sudo rm {self.bin_link}",
+                                         f"sudo bash {z}/install.sh --unattended --yes"], r.err)
+        self.assertIn(f"a link to {self.venv}/bin/lesto, which service uninstall leaves behind", r.err)
+        # every line of the block, whole, as a shell gets it when it is pasted (TKT-338: a remark in brackets on
+        # the command's line was a syntax error)
+        block = self.printed_steps(r)
+        done = [self.run_printed(line) for line in block[:2]]
+        self.assertEqual([(x.rc, x.text) for x in done], [(0, ""), (0, "")])
+        self.assertFalse(self.unit.exists())
+        self.assertTrue(self.bin_link.is_symlink())              # left by service uninstall, as on a real machine
+        done = [self.run_printed(line) for line in block[2:5]]
+        self.assertEqual([x.rc for x in done], [0, 0, 0], [x.text for x in done])
+        self.assertFalse(os.path.lexists(self.bin_link))
+        r = self.run_printed(block[5])                           # the last step: this installer again, as it was run
+        self.assertEqual(r.rc, 0, r.text)                        # no second refusal
+        self.assertEqual(self.installed_version(), NEW)
+        self.assertEqual(self.unit.read_text().splitlines()[0].split(" (")[0], f"# lesto packaged install: {self.opt}")
+        self.assertEqual(os.readlink(self.bin_link), str(self.opt / "bin" / "lesto"))
+        self.assertEqual((self.data / "lesto.db").read_text(), "the board\n")
+        self.assertIn(NEW, urlopen_health(self.port))
+
+    def test_the_venv_refusal_lists_only_the_steps_this_machine_needs(self):
+        def steps(r):
+            self.assertEqual(r.rc, 2, r.text)
+            return self.steps(r)
+        uninstall = f"sudo {self.venv}/bin/lesto service uninstall"
+        again = f"sudo bash {self.tmp}/zips/lesto-{NEW}-linux-x86_64/install.sh --yes"
+        # no command at all, or the zip's own link (a machine the old install.sh half-switched): nothing to remove
+        self.venv_install(running=False, link=False)
+        self.assertEqual(steps(self.run_install(self.zip(NEW), "--yes")), [uninstall, again])
+        self.bin_link.symlink_to(self.opt / "bin" / "lesto")
+        r = self.run_install(self.zip(NEW), "--yes")
+        self.assertEqual(steps(r), [uninstall, again])
+        self.assertNotIn("sudo rm", r.err)
+        # a file or a directory there cannot be `rm`-ed blindly: move it away
+        for kind, word in (("file", "a regular file"), ("dir", "a directory")):
+            with self.subTest(kind=kind):
+                self.bin_link.unlink()
+                if kind == "file":
+                    self.bin_link.write_text("x\n")
+                else:
+                    self.bin_link.mkdir()
+                r = self.run_install(self.zip(NEW), "--yes")
+                self.assertEqual(steps(r), [uninstall, f"sudo mv {self.bin_link} {self.bin_link}.old", again])
+                self.assertIn(f"away: {word}, not the link of this installer", r.err)
+                done = self.run_printed(self.printed_steps(r)[3])        # the move, as printed
+                self.assertEqual((done.rc, done.text), (0, ""))
+                moved = Path(f"{self.bin_link}.old")
+                self.assertTrue(moved.is_file() if kind == "file" else moved.is_dir())
+                self.assertFalse(os.path.lexists(self.bin_link))
+                shutil.rmtree(moved) if moved.is_dir() else moved.unlink()
+                self.bin_link.write_text("x\n")                 # the next round replaces it
+        # a link whose text cannot be printed: the step is there, the target is not
+        self.bin_link.unlink()
+        os.symlink("/opt/\x1b[2Jx/bin/lesto", self.bin_link)
+        r = self.run_install(self.zip(NEW), "--yes")
+        self.assertEqual(steps(r), [uninstall, f"sudo rm {self.bin_link}", again])
+        self.assertIn("a link to an unreadable path", r.err)
+        self.assertNotIn("\x1b", r.text)
+
+    def test_the_move_step_never_names_something_that_exists(self):
+        """`mv` onto an existing file replaces it, and into an existing directory nests in it: the step names a free
+        name (QA, TKT-338). Here .old is a directory and .old.1 a file."""
+        self.venv_install(running=False, link=False)
+        self.bin_link.mkdir()
+        (self.bin_link / "mine").write_text("x\n")
+        old, old1 = Path(f"{self.bin_link}.old"), Path(f"{self.bin_link}.old.1")
+        old.mkdir()
+        old1.write_text("keep\n")
+        r = self.run_install(self.zip(NEW), "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(self.steps(r)[1], f"sudo mv {self.bin_link} {self.bin_link}.old.2")
+        done = self.run_printed(self.printed_steps(r)[3])
+        self.assertEqual((done.rc, done.text), (0, ""))
+        self.assertEqual((Path(f"{self.bin_link}.old.2") / "mine").read_text(), "x\n")
+        self.assertEqual(list(old.iterdir()), [])                # nothing was nested in it
+        self.assertEqual(old1.read_text(), "keep\n")
+
+    def test_the_again_step_gives_the_answers_file_by_its_full_path(self):
+        """A relative --answers-file would only work from the folder the first run was started in: the step prints
+        the full path (QA, TKT-338); one that cannot be printed safely is left out and the note says to add it."""
+        self.venv_install(running=False)
+        (self.tmp / "ans.env").write_text("LESTO_SETUP_DB=sqlite\n")
+        z = self.zip(NEW)
+        r = self.run_install(z, "--reconfigure", "--unattended", "--answers-file", "ans.env", "--dry-run")   # cwd: self.tmp
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(self.steps(r)[-1],
+                         f"sudo bash {z}/install.sh --unattended --answers-file {self.tmp}/ans.env --reconfigure --dry-run")
+        odd = self.tmp / "my answers; $(reboot).env"
+        odd.write_text("LESTO_SETUP_DB=sqlite\n")
+        r = self.run_install(z, "--unattended", f"--answers-file={odd}")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(self.steps(r)[-1], f"sudo bash {z}/install.sh --unattended")
+        self.assertIn("this installer again, add --answers-file and your answers file", self.printed_steps(r)[-2])
+        self.assertNotIn("reboot", r.text)
+
+    def test_the_link_refusal_lists_its_steps_and_they_work(self):
+        self.venv_install(running=False, unit=False)
+        r = self.run_install(self.zip(NEW), "--unattended", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        z = self.tmp / "zips" / f"lesto-{NEW}-linux-x86_64"
+        self.assertEqual(self.steps(r), [f"ls -l {self.bin_link}", f"sudo rm {self.bin_link}",
+                                         f"sudo bash {z}/install.sh --unattended --yes"], r.err)
+        self.assertIn("check that nothing uses it", self.printed_steps(r)[0])
+        done = self.run_all_printed(r)                           # all six lines, whole, as printed
+        self.assertEqual([x.rc for x in done], [0] * 6, [x.text for x in done])
+        self.assertIn(f"{self.bin_link} -> {self.venv}/bin/lesto", done[1].out)     # step 1 shows where it leads
+        self.assertIn(f"Lesto {NEW} is installed and running.", done[5].out)
+        self.assertEqual(os.readlink(self.bin_link), str(self.opt / "bin" / "lesto"))
+
+    def test_a_directory_at_the_command_path_is_called_a_directory(self):
+        self.bin_link.mkdir(parents=True)
+        (self.bin_link / "keep").write_text("x\n")
+        for args in (("--unattended", "--yes"), ("--dry-run",)):
+            r = self.run_install(self.zip(NEW), *args)
+            self.assertEqual(r.rc, 2, r.text)
+            self.assertIn(f"refusing: {self.bin_link} exists and is a directory, not a link to {self.opt}/bin/lesto. Move it away", r.err)
+            self.assertNotIn("regular file", r.err)
+            self.assertIn("Nothing was changed.", r.err)
+        self.assertEqual((self.bin_link / "keep").read_text(), "x\n")
+        self.assertFalse(self.opt.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_route_check_is_the_same_text_in_both_scripts(self):
+        blocks = []
+        for script in (INSTALL_SH, UNINSTALL_SH):
+            text = script.read_text()
+            self.assertEqual(text.count("# BEGIN ROUTE CHECK"), 1, script.name)
+            blocks.append(text[text.index("# BEGIN ROUTE CHECK"):text.index("# END ROUTE CHECK")])
+            self.assertNotIn('grep -q "^# $MARKER_TEXT"', text, f"{script.name} matches the marker words alone")
+        self.assertEqual(blocks[0], blocks[1])
+        self.assertIn("unit_route()", blocks[0])
+
+    def test_the_marker_and_the_safe_characters_agree_with_the_python_side(self):
+        service = (ROOT / "lesto" / "service.py").read_text()    # read, not imported: no server dependency here
+        layout = (ROOT / "lesto" / "layout.py").read_text()
+        text = INSTALL_SH.read_text()
+        self.assertIn("MARKER_TEXT='lesto packaged install:'", text)
+        self.assertIn('MARKER_BASE = "lesto packaged install: "', service)
+        self.assertIn('SAFE_PREFIX = re.compile(r"/[A-Za-z0-9/._+-]*\\Z")', layout)
+        self.assertIn("*[!A-Za-z0-9/._+-]*", text)
+        self.assertIn("\nOPT=/opt/lesto\n", text)
 
 
 class DryRun(InstallerCase):
@@ -1203,8 +1740,6 @@ class DryRun(InstallerCase):
 class AdminToken(InstallerCase):
     SECRET = "lt_SECRET_VALUE"
 
-    def token_calls(self):
-        return [c for c in self.calls() if c["argv"][0] == "token"]
 
     def test_unattended_bind_all_writes_a_0600_file_created_before_the_secret(self):
         self.scenario(bind="all", token_file=str(self.token_file))
@@ -1245,6 +1780,7 @@ class AdminToken(InstallerCase):
         self.assertNotIn(self.SECRET, r.err)
 
     def test_loopback_makes_no_token(self):
+        self.scenario(access="local-only")                      # open on this machine only: the wizard writes no access line
         r = self.run_install(self.zip(), "--unattended")
         self.assertEqual(r.rc, 0, r.text)
         self.assertEqual(self.token_calls(), [])
@@ -1387,6 +1923,539 @@ class AdminToken(InstallerCase):
         self.assertTrue(self.unit.exists())
 
 
+class AccountsToken(InstallerCase):
+    """TKT-336. A service install requires accounts by default, also on a loopback bind, and then the `lesto` command
+    and the agents on that machine get 401 until an admin token exists. install.sh makes that first token itself,
+    as it already did for network 'all': when the wizard ran in this run and the settings it left require accounts.
+
+    The settings are read as the server reads them (the first line of a key wins, LESTO_REQUIRE_TOKEN and the older
+    prefixes count): `test_the_installer_reads_the_settings_as_the_server_does` runs both over the same files.
+
+    Proven here with the fake `lesto` (which only records the calls): when the step runs, where the secret goes and
+    that nothing prints it. NOT proven here: a real `lesto token create --local` as root on a real service install,
+    and that the token then makes the CLI work (the Linux VM run)."""
+
+    SECRET = "lt_SECRET_VALUE"
+    ACCOUNTS = ["LESTO_AUTH=accounts"]
+
+    # --- the step runs under accounts on a loopback bind
+    def test_unattended_under_accounts_on_loopback_writes_the_0600_token_file(self):
+        self.scenario(config_lines=self.ACCOUNTS, token_file=str(self.token_file))
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertNotIn("LESTO_HOST", self.config.read_text())                    # loopback: not the network-all case
+        calls = self.token_calls()
+        self.assertEqual([c["argv"] for c in calls], [["token", "create", "admin", "--scope", "admin", "--local"]])
+        self.assertEqual(calls[0]["token_file"], {"mode": "0o600", "size": 0})     # 0600 and empty before the secret exists
+        self.assertFalse(calls[0]["fd9"])
+        self.assertEqual(self.token_file.read_text(), self.SECRET + "\n")
+        self.assertEqual(self.mode(self.token_file), 0o600)
+        self.assertEqual(self.mode(self.token_file.parent), 0o755)
+        self.assertEqual([l for l in self.stubs_log() if l.startswith("chown") and str(self.token_file) in l],
+                         [f"chown -h root:root {self.token_file}"])
+        self.assertNotIn(self.SECRET, r.text)                                      # nothing secret in what a log keeps
+        self.assertIn(f"was written to {self.token_file} (mode 0600, root only)", r.out)
+        v = self.verbs()
+        self.assertLess(v.index("service install"), v.index("token list"))
+        self.assertLess(v.index("token list"), v.index("token create"))
+        self.assertLess(v.index("token create"), v.index("setup --first-admin"))
+
+    def test_interactive_under_accounts_prints_the_token_once_and_stores_nothing(self):
+        self.scenario(config_lines=self.ACCOUNTS)
+        r = self.run_install(self.zip(), "--yes")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(len(self.token_calls()), 1)
+        self.assertEqual(r.out.count(self.SECRET), 1)
+        self.assertIn("shown once", r.out)
+        self.assertNotIn(self.SECRET, r.err)
+        self.assertFalse(self.token_file.exists())
+
+    def test_the_plan_names_the_condition(self):
+        r = self.run_install(self.zip(), "--dry-run")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("if the settings then require accounts or the network is 'all': create the "
+                      "first admin token, unless one exists", r.out)
+
+    # --- and does not run without them
+    def test_local_only_makes_no_token_and_does_not_look_for_one(self):
+        for lines in ([], ["LESTO_AUTH=none"], ["LESTO_AUTH="], ["# LESTO_AUTH=accounts"], ["LESTO_REQUIRE_TOKEN=0"]):
+            with self.subTest(lines=lines):
+                self.kill_servers()
+                shutil.rmtree(self.root / "opt")
+                (self.root / "opt").mkdir()
+                (self.state / "calls.log").unlink(missing_ok=True)
+                self.scenario(config_lines=lines)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertEqual(self.token_calls() + self.list_calls(), [])
+                self.assertFalse(self.token_file.exists())
+                self.assertNotIn("token", r.out.split("Lesto 1.0.1 is installed")[1])
+
+    def test_the_first_line_of_a_key_wins_as_in_the_server(self):
+        """A file with the key twice (a hand edit): the server takes the first line, so does the installer."""
+        for lines, accounts in ((["LESTO_AUTH=accounts", "LESTO_AUTH=none"], True),
+                                (["LESTO_AUTH=none", "LESTO_AUTH=accounts"], False),
+                                (["LESTO_AUTH=", "LESTO_AUTH=accounts"], False),
+                                (["LESTO_REQUIRE_TOKEN=1", "LESTO_REQUIRE_TOKEN=0"], True),
+                                (["LESTO_REQUIRE_TOKEN=0", "LESTO_REQUIRE_TOKEN=1"], False)):
+            with self.subTest(lines=lines):
+                self.kill_servers()
+                shutil.rmtree(self.root / "opt")
+                (self.root / "opt").mkdir()
+                shutil.rmtree(self.token_file.parent, ignore_errors=True)
+                for n in ("calls.log", "tokens"):
+                    (self.state / n).unlink(missing_ok=True)
+                self.scenario(config_lines=lines)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertEqual(self.config.read_text().splitlines()[-2:], lines)
+                self.assertEqual(len(self.token_calls()), 1 if accounts else 0, r.text)
+                self.assertEqual(self.token_file.exists(), accounts)
+
+    def test_the_other_spellings_the_server_takes_for_accounts(self):
+        for lines in (["LESTO_REQUIRE_TOKEN=1"], ["LESTO_REQUIRE_TOKEN=on"], ["BATON_AUTH=accounts"],
+                      ["TICKETING_REQUIRE_TOKEN=yes"], ["LESTO_AUTH = \"Accounts\""], ["LESTO_AUTH=acounts"]):
+            with self.subTest(lines=lines):
+                self.kill_servers()
+                shutil.rmtree(self.root / "opt")
+                (self.root / "opt").mkdir()
+                shutil.rmtree(self.token_file.parent, ignore_errors=True)
+                for n in ("calls.log", "tokens"):
+                    (self.state / n).unlink(missing_ok=True)
+                self.scenario(config_lines=lines)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertEqual(len(self.token_calls()), 1, r.text)
+
+    def test_the_installers_own_environment_does_not_count(self):
+        """`sudo -E` with LESTO_AUTH exported: the service does not inherit the installer's environment."""
+        env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin", FAKE_STATE=self.state, FAKE_UID=0, HOME=self.tmp / "home",
+                        LESTO_AUTH="accounts", LESTO_REQUIRE_TOKEN="1", BATON_AUTH="accounts")
+        self.scenario(access="local-only")
+        proc = subprocess.run([BASH, str(self.zip() / "install.sh"), "--unattended"], env=env, cwd=self.tmp,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=90)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.token_calls() + self.list_calls(), [])
+
+    # --- never a second one, never on an install that was not asked
+    def test_a_repair_after_the_install_makes_no_second_token(self):
+        self.scenario(config_lines=self.ACCOUNTS)
+        z = self.zip()
+        self.assertEqual(self.run_install(z, "--unattended").rc, 0)
+        first = (self.token_file.read_text(), os.stat(self.token_file).st_ino, os.stat(self.token_file).st_mtime_ns)
+        for args in (("--unattended",), ("--yes",)):
+            with self.subTest(args=args):
+                r = self.run_install(z, *args)
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertIn("re-installed", r.out)
+                self.assertEqual(len(self.token_calls()), 1)                       # still the one of the install
+                self.assertEqual(len(self.list_calls()), 1)
+                self.assertNotIn(self.SECRET, r.text)
+        self.assertEqual((self.token_file.read_text(), os.stat(self.token_file).st_ino, os.stat(self.token_file).st_mtime_ns), first)
+
+    def test_reconfigure_makes_no_second_token_while_one_exists(self):
+        self.scenario(config_lines=self.ACCOUNTS)
+        z = self.zip()
+        self.assertEqual(self.run_install(z, "--unattended").rc, 0)
+        r = self.run_install(z, "--unattended", "--reconfigure")                   # the file is there
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("already exists and was not overwritten", r.out)
+        self.assertEqual(len(self.token_calls()), 1)
+        r = self.run_install(z, "--yes", "--reconfigure")                          # interactive: the database is asked
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("an admin token already exists", r.out)
+        self.assertEqual(len(self.token_calls()), 1)
+        self.assertNotIn(self.SECRET, r.text)
+        self.token_file.unlink()                                                   # the file is gone, the token is not
+        r = self.run_install(z, "--unattended", "--reconfigure")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("an admin token already exists", r.out)
+        self.assertEqual(len(self.token_calls()), 1)
+        self.assertFalse(self.token_file.exists())
+
+    def test_the_list_of_tokens_decides_and_is_never_printed(self):
+        def row(i, name, scope, state):
+            return {"id": i, "name": name, "scope": scope, "state": state}
+        spoof = "x admin  live     created 2026-12-01T10:00:00Z  last used -  expires never"
+        for rows, exists in (([row(3, "CANARY-NAME", "admin", "live")], True),
+                             ([row(3, "CANARY-NAME", "admin", "revoked")], False),
+                             ([row(3, "CANARY-NAME", "admin", "expired")], False),
+                             ([row(3, "CANARY-NAME", "write", "live"), row(4, "CANARY-TWO", "read", "live")], False),
+                             ([row(3, spoof, "write", "live"), row(4, "admin\n   9  a admin  live", "read", "live")], False),
+                             ([row(3, "CANARY-NAME", "read", "live"), row(12345, "CANARY-TWO", "admin", "live")], True)):
+            with self.subTest(rows=rows):
+                self.kill_servers()
+                shutil.rmtree(self.root / "opt")
+                (self.root / "opt").mkdir()
+                shutil.rmtree(self.token_file.parent, ignore_errors=True)
+                for n in ("calls.log", "tokens"):
+                    (self.state / n).unlink(missing_ok=True)
+                self.scenario(token_list=rows)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertEqual(self.list_calls()[0]["argv"], ["token", "list", "--local", "--json"])
+                self.assertEqual(len(self.token_calls()), 0 if exists else 1, r.text)
+                self.assertEqual("an admin token already exists" in r.out, exists)
+                self.assertNotIn("CANARY", r.text)
+                self.assertNotIn("x admin", r.text)
+
+    def test_a_list_that_is_not_the_expected_json_makes_no_token(self):
+        for raw in ("   1  admin                    admin  live     created x  last used -  expires never", "{}", "[1]",
+                    '[{"scope": "admin"}]', "null"):
+            with self.subTest(raw=raw):
+                self.kill_servers()
+                shutil.rmtree(self.root / "opt")
+                (self.root / "opt").mkdir()
+                (self.state / "calls.log").unlink(missing_ok=True)
+                shutil.rmtree(self.token_file.parent, ignore_errors=True)
+                self.scenario(token_list_raw=raw)
+                r = self.run_install(self.zip(), "--unattended")
+                self.assertEqual(r.rc, 1, r.text + str(self.calls()[-3:]))
+                self.assertIn("could not look for an existing admin token", r.err)
+                self.assertEqual(self.token_calls(), [])
+                self.assertFalse(self.token_file.exists())
+
+    def test_install_sh_never_reads_the_table_for_people_nor_names_the_access_setting(self):
+        text = INSTALL_SH.read_text()
+        self.assertIn('"$OPT/bin/lesto" token list --local --json', text)
+        self.assertEqual(text.count("token list --local"), text.count("token list --local --json") + 1)   # + the note's hint
+        self.assertNotIn("LESTO_AUTH", text)                     # TKT-335: install.sh decides nothing about access itself
+        self.assertNotIn("REQUIRE_TOKEN", text)
+        self.assertIn("configaccess.main(sys.argv[1:])", text)
+
+    def test_the_embedded_python_only_ever_runs_isolated_from_the_installed_tree(self):
+        """Architect, Z1: root runs these snippets. Each is given to the bundled Python of $OPT with -I (no current
+        directory, no PYTHONPATH, no user site: nothing a non-root user can write is importable) and -c, and in no
+        other way; and the script starts no other interpreter."""
+        text = INSTALL_SH.read_text()
+        snippets = re.findall(r"(?m)^(\w+_PY)='$", text)
+        self.assertEqual(sorted(snippets), ["ACCESS_PY", "HEALTH_PY", "LOGFILE_PY", "PORT_PY", "TOKENS_PY"])
+        for name in snippets:
+            with self.subTest(snippet=name):
+                uses = [l.strip() for l in text.splitlines() if f"${name}" in l or f"${{{name}" in l]
+                self.assertEqual(len(uses), 1, uses)
+                self.assertIn(f'"$OPT/python/bin/python3" -I -c "${name}"', uses[0])
+        code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+        runs = [l.strip() for l in code if "bin/python3" in l and "for f in" not in l]
+        for line in runs:
+            self.assertRegex(line, r'"\$(OPT|SRC)/python/bin/python3" -I -c ', line)
+        self.assertGreaterEqual(len(runs), 6)
+        for line in code:                                        # no interpreter from PATH
+            self.assertNotRegex(line, r"(^|[\s;|(])(python3?|env python3?)\s", line)
+
+    def test_the_real_token_list_decides_as_the_server_would(self):
+        """The contract with `lesto token list --local --json` (architect, Y1; QA's two false positives): the REAL
+        command against a throwaway database, its output given to install.sh's admin_token_exists. A change to that
+        output breaks this test, not an install. In turn: no token; lesser tokens, one of them NAMED like the
+        table's line of a live admin token; an admin token that is revoked; one that has expired; a live one."""
+        from harness import Server, PYTHON
+        srv = Server(dialect="sqlite").start()                  # a database at the current schema
+        self.addCleanup(srv.cleanup)
+
+        def token(*args):
+            r = subprocess.run([PYTHON, str(ROOT / "server.py"), "token", *args, "--local"], env=srv.env(), cwd=srv.dir,
+                               capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return r.stdout
+
+        def exists():
+            listed = self.tmp / "token-list.json"
+            listed.write_text(token("list", "--json"))
+            lesto = self.opt / "bin" / "lesto"
+            lesto.parent.mkdir(parents=True, exist_ok=True)
+            lesto.write_text(f'#!/bin/sh\n[ "$*" = "token list --local --json" ] || exit 64\ncat "{listed}"\n')
+            lesto.chmod(0o755)
+            r = self.source_run('admin_token_exists; echo "rc=$?"')
+            self.assertEqual(r.stderr, "")
+            self.assertRegex(r.stdout, r"\Arc=[01]\n\Z")       # decided, and the list itself is never printed
+            return r.stdout == "rc=0\n", json.loads(listed.read_text())
+
+        self.assertEqual(exists(), (False, []))
+        token("create", "agent", "--scope", "write")
+        token("create", "x admin  live     created", "--scope", "write")      # QA: this name fooled the table's pattern
+        token("create", "x admin  live     created 2026-12-01T10:00:00Z  last used -  expires never", "--scope", "read")
+        found, rows = exists()
+        self.assertFalse(found, rows)
+        self.assertIn("x admin  live     created", token("list"))            # the table for people does show it so
+        token("create", "old-admin", "--scope", "admin")
+        self.assertTrue(exists()[0])
+        token("revoke", str(next(r["id"] for r in exists()[1] if r["name"] == "old-admin")))
+        found, rows = exists()
+        self.assertFalse(found, rows)
+        self.assertEqual({r["name"]: r["state"] for r in rows}["old-admin"], "revoked")
+        soon = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        token("create", "short-lived", "--scope", "admin", "--expires", soon)
+        self.assertTrue(exists()[0])                             # live until its time comes
+        time.sleep(3.2)
+        found, rows = exists()
+        self.assertFalse(found, rows)                            # QA: the table said "live" for it
+        self.assertEqual({r["name"]: r["state"] for r in rows}["short-lived"], "expired")
+        table = token("list")                                    # the table for people: the same three words
+        self.assertRegex(table, r"(?m)^ *\d+  short-lived +admin  expired  created ")
+        self.assertRegex(table, r"(?m)^ *\d+  old-admin +admin  revoked  created ")
+        self.assertRegex(table, r"(?m)^ *\d+  agent +write  live     created ")
+        token("create", "admin", "--scope", "admin")
+        found, rows = exists()
+        self.assertTrue(found, rows)
+        self.assertEqual(sorted((r["scope"], r["state"]) for r in rows),
+                         [("admin", "expired"), ("admin", "live"), ("admin", "revoked"), ("read", "live"),
+                          ("write", "live"), ("write", "live")])
+        for r in rows:
+            self.assertEqual(sorted(r), ["created_at", "expires_at", "id", "last_used_at", "name", "revoked_at", "scope", "state"])
+
+    def test_the_access_question_is_answered_by_the_config_module(self):
+        """lesto/configaccess.py main(): the two words, 1 for a file that cannot be read, 2 for a wrong call."""
+        f = self.tmp / "c.env"
+        f.write_text("LESTO_AUTH=accounts\nLESTO_AUTH=none\n")
+        py = [sys.executable, "-I", "-c", "import sys; sys.path.append(sys.argv.pop(1)); from lesto import configaccess; "
+              "sys.exit(configaccess.main(sys.argv[1:]))", str(ROOT)]
+
+        def ask(*args):
+            r = subprocess.run([*py, *args], capture_output=True, text=True, env=clean_env())
+            return r.returncode, r.stdout, r.stderr
+        self.assertEqual(ask("access", str(f)), (0, "accounts\n", ""))
+        f.write_text("LESTO_AUTH=none\nLESTO_AUTH=accounts\n")
+        self.assertEqual(ask("access", str(f)), (0, "open\n", ""))
+        self.assertEqual(ask("access", str(self.tmp / "missing")), (0, "open\n", ""))
+        f.write_bytes(b"\xff\xfe")
+        self.assertEqual(ask("access", str(f)), (1, "", ""))
+        for wrong in ((), ("access",), ("other", str(f)), ("access", str(f), "more")):
+            self.assertEqual(ask(*wrong), (2, "", ""))
+
+    def test_a_first_install_that_does_not_come_up_names_the_two_steps_it_did_not_reach(self):
+        """Architect's ruling 2: the re-run is a repair, which makes no token and asks for no administrator, so the
+        message gives both commands. Not on an upgrade: the wizard did not run there."""
+        self.scenario(broken=[NEW])
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn("Once it runs, create the admin token and the first administrator by hand: "
+                      "sudo lesto token create admin --scope admin --local, then sudo lesto setup --first-admin", r.err)
+        self.assertEqual(self.token_calls() + self.list_calls(), [])
+        self.assertFalse(self.token_file.exists())
+        self.kill_servers()
+        self.scenario(broken=[])
+        (self.state / "calls.log").unlink()
+        r = self.run_install(self.zip(), "--unattended")         # the re-run: a repair; nothing is minted
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("re-installed", r.out)
+        self.assertEqual(self.token_calls() + self.list_calls(), [])
+        self.assertNotIn("setup --first-admin", self.verbs())
+        self.kill_servers()
+        self.preinstall(OLD)
+        self.scenario(broken=[NEW])
+        r = self.run_install(self.zip(NEW), "--unattended")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertNotIn("by hand", r.err)
+
+    def test_when_the_tokens_cannot_be_listed_none_is_made(self):
+        self.scenario(config_lines=self.ACCOUNTS, token_list_rc=1)
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn("could not look for an existing admin token", r.err)
+        self.assertIn("The install itself is done", r.err)
+        self.assertIn("sudo lesto token create admin --scope admin --local", r.err)
+        self.assertEqual(self.token_calls(), [])
+        self.assertFalse(self.token_file.exists())
+        self.assertTrue(self.unit.exists())
+
+    def test_an_existing_install_gets_no_token_from_a_repair_or_an_upgrade(self):
+        """Not with an open config (nothing asks for one), and not with accounts either: the wizard did not run, so
+        the people of that install made their tokens long ago, or chose to have none."""
+        for version in (NEW, OLD):
+            for lines in ([], ["LESTO_AUTH=accounts"]):
+                with self.subTest(version=version, lines=lines):
+                    self.kill_servers()
+                    self.preinstall(version)
+                    self.config.write_text(self.config.read_text() + "".join(l + "\n" for l in lines))
+                    before = self.config.read_bytes()
+                    r = self.run_install(self.zip(NEW), "--unattended")
+                    self.assertEqual(r.rc, 0, r.text)
+                    self.assertEqual(self.token_calls() + self.list_calls(), [])
+                    self.assertFalse(self.token_file.exists())
+                    self.assertEqual(self.config.read_bytes(), before)
+                    self.assertNotIn("setup", self.verbs())
+
+    def test_reconfigure_of_an_open_install_into_accounts_makes_the_first_token(self):
+        self.preinstall(NEW)
+        self.scenario(config_lines=self.ACCOUNTS)
+        r = self.run_install(self.zip(NEW), "--unattended", "--reconfigure")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(len(self.token_calls()), 1)
+        self.assertEqual(self.mode(self.token_file), 0o600)
+        self.assertNotIn(self.SECRET, r.text)
+
+    def test_postgresql_not_reachable_under_accounts_prints_the_command(self):
+        self.scenario(config_lines=self.ACCOUNTS, postgres=True, reachable=False, broken=[NEW])
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.token_calls() + self.list_calls(), [])
+        self.assertIn("sudo lesto token create admin --scope admin --local", r.out)
+
+    # --- the reading itself
+    CONFIGS = {
+        "empty": b"",
+        "accounts": b"LESTO_AUTH=accounts\n",
+        "none": b"LESTO_AUTH=none\n",
+        "blank value": b"LESTO_AUTH=\n",
+        "capitals": b"LESTO_AUTH=Accounts\n",
+        "NONE": b"LESTO_AUTH=NONE\n",
+        "unknown fails closed": b"LESTO_AUTH=bogus\n",
+        "spaces and quotes": b'  LESTO_AUTH = "accounts"  \n',
+        "quoted none": b"LESTO_AUTH='none'\n",
+        "both quotes": b"LESTO_AUTH=\"'none'\"\n",
+        "tabs": b"LESTO_AUTH\t=\tnone\n",
+        "accounts then none": b"LESTO_AUTH=accounts\nLESTO_AUTH=none\n",
+        "none then accounts": b"LESTO_AUTH=none\nLESTO_AUTH=accounts\n",
+        "blank then accounts": b"LESTO_AUTH=\nLESTO_AUTH=accounts\n",
+        "commented": b"#LESTO_AUTH=accounts\n# LESTO_AUTH=accounts\n",
+        "export": b"export LESTO_AUTH=accounts\n",
+        "lower case key": b"lesto_auth=accounts\n",
+        "longer key": b"LESTO_AUTHX=accounts\nXLESTO_AUTH=accounts\n",
+        "trailing comment": b"LESTO_AUTH=none # local only\n",
+        "double equals": b"LESTO_AUTH==none\n",
+        "no newline at the end": b"LESTO_PORT=7654\nLESTO_AUTH=accounts",
+        "crlf": b"LESTO_AUTH=none\r\nLESTO_AUTH=accounts\r\n",
+        "bare cr": b"LESTO_PORT=1\rLESTO_AUTH=accounts\r",
+        "form feed": b"LESTO_PORT=1\x0cLESTO_AUTH=accounts\n",
+        "vertical tab": b"LESTO_AUTH=none\x0bLESTO_AUTH=accounts\n",
+        "no-break spaces": "LESTO_AUTH=\u00a0none\u00a0\n".encode(),
+        "tilde": b"LESTO_AUTH=~\n",
+        "require 1": b"LESTO_REQUIRE_TOKEN=1\n",
+        "require on": b"LESTO_REQUIRE_TOKEN=on\n",
+        "require ON": b"LESTO_REQUIRE_TOKEN= ON \n",
+        "require yes": b"LESTO_REQUIRE_TOKEN=yes\n",
+        "require true": b"LESTO_REQUIRE_TOKEN=True\n",
+        "require 0": b"LESTO_REQUIRE_TOKEN=0\n",
+        "require 2": b"LESTO_REQUIRE_TOKEN=2\n",
+        "require enabled": b"LESTO_REQUIRE_TOKEN=enabled\n",
+        "require 0 then 1": b"LESTO_REQUIRE_TOKEN=0\nLESTO_REQUIRE_TOKEN=1\n",
+        "require 1 then 0": b"LESTO_REQUIRE_TOKEN=1\nLESTO_REQUIRE_TOKEN=0\n",
+        "none and require": b"LESTO_AUTH=none\nLESTO_REQUIRE_TOKEN=1\n",
+        "baton auth": b"BATON_AUTH=accounts\n",
+        "ticketing auth": b"TICKETING_AUTH=accounts\n",
+        "ticketing require": b"TICKETING_REQUIRE_TOKEN=true\n",
+        "lesto none beats baton accounts": b"BATON_AUTH=accounts\nLESTO_AUTH=none\n",
+        "blank lesto beats baton accounts": b"LESTO_AUTH=\nBATON_AUTH=accounts\n",
+        "baton none beats ticketing accounts": b"TICKETING_AUTH=accounts\nBATON_AUTH=none\n",
+        "lesto none, baton require": b"LESTO_AUTH=none\nBATON_REQUIRE_TOKEN=1\n",
+        "lesto require 0 beats baton require 1": b"LESTO_REQUIRE_TOKEN=0\nBATON_REQUIRE_TOKEN=1\n",
+        "network all only": b"LESTO_HOST=0.0.0.0\nLESTO_ALLOW_REMOTE=1\n",
+        "public url": b"LESTO_PUBLIC_URL=https://lesto.example.com\n",
+        "public url, quoted": b'LESTO_PUBLIC_URL = "https://lesto.example.com/"\n',
+        "tailnet url": b"LESTO_PUBLIC_URL=https://box.tail05.ts.net\n",
+        "loopback url": b"LESTO_PUBLIC_URL=http://localhost:7654\n",
+        "url that is not one": b"LESTO_PUBLIC_URL=lesto.example.com\n",
+        "blank url": b"LESTO_PUBLIC_URL=\n",
+        "blank url then public": b"LESTO_PUBLIC_URL=\nLESTO_PUBLIC_URL=https://lesto.example.com\n",
+        "tailnet then public": b"LESTO_PUBLIC_URL=https://box.tail05.ts.net\nLESTO_PUBLIC_URL=https://lesto.example.com\n",
+        "baton public url": b"BATON_PUBLIC_URL=https://lesto.example.com\n",
+    }
+    EXPECTED = {"accounts then none": True, "none then accounts": False, "blank then accounts": False,
+                "crlf": False, "vertical tab": False, "trailing comment": True, "export": False, "none": False,
+                "accounts": True, "empty": False, "require on": True, "require 0 then 1": False,
+                "lesto none beats baton accounts": False, "blank lesto beats baton accounts": False,
+                "baton auth": True, "ticketing require": True, "lesto none, baton require": True,
+                "no-break spaces": False, "network all only": False, "public url": True, "tailnet url": False,
+                "loopback url": False, "url that is not one": True, "blank url then public": False,
+                "tailnet then public": False}
+
+    def installer_reading(self, paths):
+        """cfg_accounts of the rewritten install.sh for each file: 0 accounts, 1 open, 2 could not be read."""
+        names = self.tmp / "config-list"
+        names.write_text("".join(f"{p}\n" for p in paths))
+        r = self.source_run(f'while IFS= read -r f; do CONFIG=$f; cfg_accounts; echo "$?"; done < "{names}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stderr, "")
+        return [int(x) for x in r.stdout.split()]
+
+    source_run = LogFileLinks.source_run
+
+    def server_reading(self, path):
+        """The server's own code, lifted out of server.py and run on the file: _load_config_file and env() as they
+        are written there, then the lines that turn the settings into "accounts are required" (the bind left out:
+        install.sh asks cfg_bind_all for that)."""
+        import ast
+        import types
+        spec = importlib.util.spec_from_file_location("lesto_publicurl_for_installer_test", ROOT / "lesto" / "publicurl.py")
+        publicurl = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(publicurl)
+        tree = ast.parse((ROOT / "server.py").read_text())
+        funcs = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_load_config_file", "env")]
+        self.assertEqual(sorted(n.name for n in funcs), ["_load_config_file", "env"])
+
+        def assign(name):
+            found = [n for n in tree.body if isinstance(n, ast.Assign) and len(n.targets) == 1
+                     and getattr(n.targets[0], "id", None) == name]
+            self.assertEqual(len(found), 1, name)
+            return found[0]
+        environ = {}
+        ns = {"os": types.SimpleNamespace(environ=environ, path=os.path), "EXPOSED": False, "publicurl": publicurl}
+        exec(compile(ast.Module(body=[assign("ENV_PREFIXES"), *funcs], type_ignores=[]), "server.py", "exec"), ns)
+        ns["_load_config_file"](Path(path))
+        lines = [assign(n) for n in ("REQUIRE_TOKEN", "AUTH_SETTING", "PUBLIC_URL_RAW", "PUBLIC_KIND", "PUBLIC_NAME",
+                                     "TOKENS_REQUIRED")]
+        exec(compile(ast.Module(body=lines, type_ignores=[]), "server.py", "exec"), ns)
+        return bool(ns["TOKENS_REQUIRED"])
+
+    def test_the_installer_reads_the_settings_as_the_server_does(self):
+        d = self.tmp / "configs"
+        d.mkdir()
+        paths = {}
+        for i, (name, data) in enumerate(self.CONFIGS.items()):
+            paths[name] = d / f"{i:02d}.env"
+            paths[name].write_bytes(data)
+        paths["no file"] = d / "missing.env"
+        paths["a directory"] = d / "dir.env"
+        paths["a directory"].mkdir()
+        got = dict(zip(paths, self.installer_reading(paths.values())))
+        for name, path in paths.items():
+            with self.subTest(config=name):
+                self.assertIn(got[name], (0, 1))
+                self.assertEqual(got[name] == 0, self.server_reading(path), self.CONFIGS.get(name))
+                if name in self.EXPECTED:
+                    self.assertEqual(got[name] == 0, self.EXPECTED[name])
+
+    def test_the_real_server_agrees_on_the_files_with_a_key_twice(self):
+        """The same question put to server.py itself, imported on each file (LESTO_CONFIG_FILE, as the unit sets it)."""
+        from harness import load_server_module
+        d = self.tmp / "configs"
+        d.mkdir()
+        names = ("accounts then none", "none then accounts", "blank then accounts", "require 0 then 1",
+                 "lesto none beats baton accounts", "none", "accounts", "public url", "tailnet then public")
+        paths = []
+        for i, name in enumerate(names):
+            paths.append(d / f"{i}.env")
+            paths[-1].write_bytes(self.CONFIGS[name])
+        got = self.installer_reading(paths)
+        for name, path, mine in zip(names, paths, got):
+            with self.subTest(config=name):
+                work = self.tmp / "server" / path.stem
+                work.mkdir(parents=True)
+                mod = load_server_module(work, LESTO_CONFIG_FILE=path)
+                self.assertEqual(mod.CONFIG_FILE, path.resolve())
+                self.assertEqual(mine == 0, bool(mod.TOKENS_REQUIRED), self.CONFIGS[name])
+                self.assertEqual(mine == 0, self.EXPECTED[name])
+
+    def test_a_file_that_cannot_be_read_is_not_taken_for_either(self):
+        bad = self.tmp / "bad.env"
+        bad.write_bytes(b"LESTO_AUTH=accounts\n\xff\xfe\n")
+        self.assertEqual(self.installer_reading([bad]), [2])
+        r = self.source_run(f'CONFIG="{bad}"; WIZARD_RAN=1; token_wanted; echo "rc=$?"')
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("could not be read to tell whether the server requires accounts", r.stdout)
+        self.assertIn("sudo lesto token create admin --scope admin --local", r.stdout)
+
+    def test_the_settings_file_is_parsed_never_run(self):
+        """config.env is data: a line that would be a command if the file were sourced does nothing."""
+        canary = self.tmp / "ran"
+        f = self.tmp / "evil.env"
+        f.write_text(f'LESTO_AUTH=$(touch {canary})\nLESTO_X=`touch {canary}`\n; touch {canary}\n')
+        self.assertEqual(self.installer_reading([f]), [0])       # an unknown value: accounts, as the server takes it
+        self.assertFalse(canary.exists())
+        text = INSTALL_SH.read_text()
+        self.assertNotRegex(text, r'(?m)^\s*(\.|source)\s+"?\$CONFIG')
+
+
 def urlopen_health(port):
     import urllib.request
     return urllib.request.urlopen(f"http://127.0.0.1:{port}/api/v1/health", timeout=3).read().decode()
@@ -1395,6 +2464,83 @@ def urlopen_health(port):
 # ------------------------------------------------------------------------------------------ the packaged wrapper (root)
 
 @unittest.skipUnless(shutil.which("sh"), "needs sh")
+class FirstAdmin(InstallerCase):
+    """Step 10b (TKT-257): `lesto setup --first-admin` after the service is up, whenever the wizard ran. The installer
+    only starts it: the question, the password and the write as the service account are lesto/first_admin.py's
+    (tests/test_first_admin.py)."""
+
+    def admin_calls(self):
+        return [c["argv"] for c in self.calls() if c["argv"][:2] == ["setup", "--first-admin"]]
+
+    def test_interactive_runs_the_question_after_the_service_is_up(self):
+        r = self.run_install(self.zip(), "--yes")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.admin_calls(), [["setup", "--first-admin"]])
+        v = self.verbs()
+        self.assertLess(v.index("service install"), v.index("setup --first-admin"))
+        self.assertIn("FIRST-ADMIN STEP", r.out)
+        self.assertLess(r.out.index("FIRST-ADMIN STEP"), r.out.index("is installed and running"))
+        call = [c for c in self.calls() if c["argv"][:2] == ["setup", "--first-admin"]][0]
+        self.assertEqual(call["svc"], "running", "the database exists only once the service has started")
+
+    def test_unattended_never_asks(self):
+        r = self.run_install(self.zip(), "--unattended")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.admin_calls(), [["setup", "--first-admin", "--unattended"]])
+
+    def test_no_password_is_ever_passed_by_the_installer(self):
+        text = INSTALL_SH.read_text()
+        self.assertNotIn("--password-stdin", text)
+        self.assertNotIn("--admin ", text)
+
+    def test_a_repair_does_not_ask(self):
+        self.preinstall(NEW)
+        self.assertEqual(self.run_install(self.zip(NEW), "--yes").rc, 0)
+        self.assertEqual(self.admin_calls(), [])
+
+    def test_an_upgrade_does_not_ask(self):
+        self.preinstall(OLD)
+        self.assertEqual(self.run_install(self.zip(NEW), "--yes").rc, 0)
+        self.assertEqual(self.admin_calls(), [])
+
+    def test_reconfigure_asks(self):
+        self.preinstall(NEW)
+        r = self.run_install(self.zip(NEW), "--yes", "--reconfigure")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.admin_calls(), [["setup", "--first-admin"]])
+
+    def test_an_aborted_question_is_not_a_failed_install(self):
+        self.scenario(admin_rc=3)
+        r = self.run_install(self.zip(), "--yes")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("no first administrator was created", r.out)
+        self.assertIn("sudo lesto setup --first-admin", r.out)
+        self.assertIn("is installed and running", r.out)
+
+    def test_a_failed_step_exits_1_with_the_command_and_the_install_stays(self):
+        self.scenario(admin_rc=1)
+        r = self.run_install(self.zip(), "--yes")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn("The install itself is done", r.err)
+        self.assertIn("sudo lesto setup --first-admin", r.err)
+        self.assertTrue(self.unit.exists())
+
+    def test_postgresql_not_reachable_prints_the_command_and_does_not_ask(self):
+        self.scenario(postgres=True, reachable=False, broken=[NEW])
+        r = self.run_install(self.zip(), "--yes")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.admin_calls(), [])
+        self.assertIn("the first administrator was not asked for", r.out)
+        self.assertIn("sudo lesto setup --first-admin", r.out)
+
+    def test_the_plan_names_the_step(self):
+        r = self.run_install(self.zip(), "--dry-run")
+        self.assertIn("the first administrator (asked for: a name, blank to skip, and a password)", r.out)
+        r = self.run_install(self.zip(), "--dry-run", "--unattended")
+        self.assertIn("the first administrator (not created unattended", r.out)
+        self.assertEqual(self.admin_calls(), [])
+
+
 class Uninstall(InstallerCase):
     """packaging/uninstall.sh (TKT-201, ADR-0013 section 7), as a rewritten copy against the fake root."""
 
@@ -1589,6 +2735,267 @@ class Uninstall(InstallerCase):
             self.assertTrue(l.startswith("  ") and not l.startswith("   "), repr(l))
         self.assertTrue(any("account and group" in l and l.startswith("  ") for l in r.out.splitlines()), r.out)
 
+    # --- TKT-333: a pip virtual environment's service is not this script's to stop or remove, nor its data to purge
+    def assertRefusedForTheVenv(self, r, prefix=None):
+        prefix = prefix or self.venv
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(r.out, "", "refused before the summary")
+        self.assertIn("uninstall.sh: refusing: this machine's Lesto service was installed from a pip virtual environment "
+                      f"({prefix}), not by install.sh", r.err)
+        self.assertIn(f"sudo {prefix}/bin/lesto service uninstall", r.err)
+        self.assertTrue(r.err.rstrip().endswith("Nothing was changed."), r.err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stubs_log(), [])                   # no systemctl stop/disable, no userdel
+        self.assertEqual(list(self.tmp.glob("lesto-uninstall.*")), [])
+
+    def test_a_venv_machine_is_refused_and_nothing_is_stopped_or_deleted(self):
+        self.venv_install()
+        before = self.machine()
+        for args in ((), ("--purge", "--yes"), ("--purge",), ("--dry-run",), ("--purge", "--dry-run")):
+            with self.subTest(args=args):
+                r = self.run_uninstall(*args, script=self.fresh_copy())
+                self.assertRefusedForTheVenv(r)
+                # with --purge the whole sequence is in this first message, the venv's leftover command included,
+                # and its last step is this run again, with the options it had
+                if "--purge" in args:
+                    self.assertEqual(self.steps(r), [f"sudo {self.venv}/bin/lesto service uninstall", f"sudo rm {self.bin_link}",
+                                                     " ".join(["sudo bash", str(self.tmp / "again.sh"), *args])])
+                else:
+                    self.assertNotIn("in this order", r.err)
+                    self.assertIn(f"\n  sudo {self.venv}/bin/lesto service uninstall\n", r.err)   # a line of its own
+                self.assertEqual(self.machine(), before)
+                self.assertTrue(self.port_listening())
+                self.assertEqual((self.data / "lesto.db").read_text(), "the board\n")
+                self.assertTrue(self.config.exists() and self.log.exists())
+
+    def test_a_venv_unit_next_to_a_zip_tree_is_refused_too(self):
+        # what the old install.sh left behind; with a broken tree the script used to remove the unit by hand
+        for broken in (False, True):
+            with self.subTest(broken=broken):
+                self.preinstall(running=False)
+                self.unit.write_text(self.venv_unit_text())
+                script = self.opt / "uninstall.sh"
+                if broken:
+                    (self.opt / "bin" / "lesto").unlink()
+                before = self.machine()
+                for args in ((), ("--purge", "--yes")):
+                    r = self.run_uninstall(*args, script=script)
+                    self.assertRefusedForTheVenv(r)
+                    if args:                                     # the link is the zip's own here: no step for it
+                        self.assertEqual(self.steps(r), [f"sudo {self.venv}/bin/lesto service uninstall",
+                                                         f"sudo bash {script} --purge --yes"])
+                    else:
+                        self.assertIn(f"({self.opt}), run uninstall.sh again after that", r.err)
+                    self.assertEqual(self.machine(), before)
+
+    def test_the_venv_refusal_holds_for_the_prefix_traps_and_prints_no_odd_path(self):
+        self.preinstall(running=False)
+        shutil.rmtree(self.opt)
+        for prefix in (f"{self.opt}-extra", f"{self.opt}/../x", "/opt/lesto"):
+            with self.subTest(prefix=prefix):
+                self.unit.write_text(f"# lesto packaged install: {prefix} (written by lesto service 1.0.0)\n")
+                self.assertRefusedForTheVenv(self.run_uninstall("--purge", "--yes", script=self.fresh_copy()), prefix)
+                self.assertTrue(self.unit.exists() and self.data.exists())
+        self.unit.write_text("# lesto packaged install: /opt/\x1b[2J$(reboot) (written by lesto service 1.0.0)\n")
+        r = self.run_uninstall("--purge", "--yes", script=self.fresh_copy())
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("(an unreadable path)", r.err)
+        self.assertNotIn("\x1b", r.text)
+        self.assertNotIn("reboot", r.text)
+        self.assertTrue(self.unit.exists() and self.data.exists())
+
+    def test_a_unit_that_is_a_link_is_left_alone_whatever_its_target_says(self):
+        # TKT-333 (A): with no working program to ask, the script used to remove a unit by its marker; a link's
+        # target may be anybody's file, so a link is never taken for the zip's unit (nor for a venv's)
+        target = self.tmp / "writable-by-someone.service"
+        for line in (f"# lesto packaged install: {self.opt} (written by lesto service {OLD})\n[Unit]\n", self.venv_unit_text()):
+            for args in ((), ("--purge", "--yes"), ("--dry-run",)):
+                with self.subTest(line=line, args=args):
+                    self.preinstall(running=False)
+                    shutil.rmtree(self.opt)                      # only the marker check decides about the unit
+                    self.unit.unlink()
+                    target.write_text(line)
+                    self.unit.symlink_to(target)
+                    r = self.run_uninstall(*args, script=self.fresh_copy())
+                    self.assertEqual(r.rc, 0, r.text)
+                    self.assertNotIn(str(self.unit), r.out)      # not listed for removal
+                    self.assertTrue(self.unit.is_symlink())
+                    self.assertEqual(os.readlink(self.unit), str(target))
+                    self.assertEqual(target.read_text(), line)
+                    self.assertEqual([l for l in self.stubs_log() if l.startswith("systemctl")], [])
+                    self.unit.unlink()
+
+    # --- TKT-333 (B): --purge never deletes the data while something that is not ours sits at the command path
+    def assertPurgeRefused(self, r, what):
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(r.out, "", "refused before the summary")
+        self.assertIn(f"uninstall.sh --purge: refusing: {self.bin_link} is {what}, not a link to {self.opt}/bin/lesto: "
+                      f"another Lesto install may own the data in {self.data}.", r.err)
+        steps = self.steps(r)
+        self.assertEqual(steps[:2], [f"ls -ld {self.bin_link}", f"sudo mv {self.bin_link} {self.bin_link}.old"
+                                     if what == "a directory" else f"sudo rm {self.bin_link}"], r.err)
+        self.assertRegex(steps[2], r"^sudo bash \S+ --purge( --yes)?( --dry-run)?$")
+        self.assertIn("check that no other Lesto install uses the data", self.printed_steps(r)[0])
+        self.assertIn("run uninstall.sh without --purge", r.err)
+        self.assertTrue(r.err.rstrip().endswith("Nothing was changed."), r.err)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.stubs_log(), [])                   # no userdel, no systemctl
+        self.assertEqual(list(self.tmp.glob("lesto-uninstall.*")), [])
+
+    def test_purge_is_refused_while_a_venv_s_command_is_linked_even_without_a_unit(self):
+        # `lesto service uninstall` from the venv removed the unit and promised to keep the data
+        self.venv_install(running=False, unit=False)
+        before = self.machine()
+        target = self.venv / "bin" / "lesto"
+        for args in (("--purge", "--yes"), ("--purge",), ("--purge", "--dry-run")):
+            with self.subTest(args=args):
+                self.assertPurgeRefused(self.run_uninstall(*args, script=self.fresh_copy()), f"a link to {target}")
+                self.assertEqual(self.machine(), before)
+                self.assertEqual((self.data / "lesto.db").read_text(), "the board\n")
+        for args in ((), ("--dry-run",)):                        # a plain uninstall: as before, nothing of the venv's goes
+            with self.subTest(args=args):
+                r = self.run_uninstall(*args, script=self.fresh_copy())
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertIn("nothing to do", r.out)
+                self.assertEqual(self.machine(), before)
+
+    def test_purge_is_refused_over_a_foreign_link_or_file_next_to_a_zip_install(self):
+        elsewhere = self.tmp / "elsewhere"
+        elsewhere.write_text("x\n")
+        for kind, what in (("link", f"a link to {elsewhere}"), ("odd link", "a link to an unreadable path"),
+                           ("dangling", f"a link to {self.tmp}/gone"), ("file", "a file"), ("directory", "a directory")):
+            with self.subTest(kind=kind):
+                self.kill_servers()
+                self.preinstall()
+                self.bin_link.unlink()
+                if kind == "file":
+                    self.bin_link.write_text("#!/bin/sh\n")
+                elif kind == "directory":
+                    self.bin_link.mkdir()
+                else:
+                    os.symlink({"link": str(elsewhere), "odd link": "/opt/\x1b[2J$(reboot)/bin/lesto",
+                                "dangling": f"{self.tmp}/gone"}[kind], self.bin_link)
+                before = self.machine()
+                r = self.run_uninstall("--purge", "--yes")
+                self.assertPurgeRefused(r, what)
+                self.assertNotIn("\x1b", r.text)
+                self.assertNotIn("reboot", r.text)
+                self.assertEqual(self.machine(), before)
+                self.assertTrue(self.port_listening())           # the zip install's own service was not stopped either
+                r = self.run_uninstall()                         # plain: the program goes, the path and the data stay
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertIn("left alone", r.out)
+                self.assertFalse(self.opt.exists())
+                self.assertTrue(os.path.lexists(self.bin_link) and (self.data / "lesto.db").exists())
+                for name in ("calls.log", "stubs.log"):          # the plain uninstall's own calls
+                    (self.state / name).unlink(missing_ok=True)
+                r = self.run_uninstall("--purge", "--yes", script=self.fresh_copy())
+                self.assertPurgeRefused(r, what)                 # still refused once only the data is left
+                self.assertTrue((self.data / "lesto.db").exists())
+                self.bin_link.rmdir() if kind == "directory" else self.bin_link.unlink()   # what the message says
+                r = self.run_uninstall("--purge", "--yes", script=self.fresh_copy())
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertFalse(self.data.exists())
+
+    def test_the_steps_of_a_purge_refusal_run_as_printed(self):
+        """TKT-338: every line of the block is given to a shell whole. Over a foreign link, then over a venv's unit."""
+        self.venv_install(running=False, unit=False)
+        script = self.fresh_copy()
+        r = self.run_uninstall("--purge", "--yes", script=script)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(self.steps(r), [f"ls -ld {self.bin_link}", f"sudo rm {self.bin_link}", f"sudo bash {script} --purge --yes"])
+        done = self.run_all_printed(r)
+        self.assertEqual([x.rc for x in done], [0] * 6, [x.text for x in done])
+        self.assertIn(f"{self.bin_link} -> {self.venv}/bin/lesto", done[1].out)
+        self.assertIn("Lesto is removed, with its data.", done[5].out)
+        self.assertFalse(self.data.exists() or self.config.parent.exists() or os.path.lexists(self.bin_link))
+        self.kill_servers()
+        self.venv_install()                                      # a running venv service, its unit and its link
+        r = self.run_uninstall("--purge", "--yes", script=script)
+        self.assertEqual(r.rc, 2, r.text)
+        done = self.run_all_printed(r)
+        self.assertEqual([x.rc for x in done], [0] * 6, [x.text for x in done])
+        self.assertFalse(self.unit.exists() or self.data.exists() or os.path.lexists(self.bin_link))
+
+    def test_the_again_step_takes_only_a_full_plain_path_for_itself(self):
+        """--self is internal (the first stage passes its own path) and only printed. Given by hand, a relative or
+        odd value is not printed: the step falls back to the bare name (QA, TKT-338)."""
+        self.venv_install(running=False, unit=False)
+        script = self.fresh_copy()
+        for given in ("relative/uninstall.sh", "-rf", "/tmp/x; reboot", ""):
+            with self.subTest(given=given):
+                r = self.run_uninstall("--stage2", "--self", given, "--purge", "--yes", script=self.copy_for_stage2(script))
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertEqual(self.steps(r)[-1], "sudo bash uninstall.sh --purge --yes")
+                self.assertNotIn("reboot", r.text)
+        r = self.run_uninstall("--self", "/somewhere/else.sh", "--purge", script=script)    # the first stage knows better
+        self.assertEqual(self.steps(r)[-1], f"sudo bash {script} --purge")
+
+    def copy_for_stage2(self, script):
+        """The second stage deletes the file it runs from (its temp copy): give it one."""
+        p = self.tmp / "stage2-copy.sh"
+        shutil.copy(script, p)
+        return p
+
+    def test_the_move_step_of_a_purge_refusal_names_a_free_name(self):
+        self.preinstall(running=False)
+        self.bin_link.unlink()
+        self.bin_link.mkdir()
+        Path(f"{self.bin_link}.old").write_text("keep\n")
+        r = self.run_uninstall("--purge", "--yes")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertEqual(self.steps(r)[1], f"sudo mv {self.bin_link} {self.bin_link}.old.1")
+        done = self.run_printed(self.printed_steps(r)[3])
+        self.assertEqual((done.rc, done.text), (0, ""))
+        self.assertEqual(Path(f"{self.bin_link}.old").read_text(), "keep\n")
+        self.assertTrue(Path(f"{self.bin_link}.old.1").is_dir())
+
+    def test_the_lone_command_of_a_plain_refusal_runs_as_printed(self):
+        self.venv_install()
+        r = self.run_uninstall(script=self.fresh_copy())
+        self.assertEqual(r.rc, 2, r.text)
+        line = f"  sudo {self.venv}/bin/lesto service uninstall"
+        self.assertIn(f"\n{line}\n", r.err)
+        done = self.run_printed(line)
+        self.assertEqual((done.rc, done.text), (0, ""))
+        self.assertFalse(self.unit.exists())
+        self.assertTrue(self.data.exists())
+
+    def test_purge_removes_the_admin_token_file_with_the_settings(self):
+        """TKT-336: the unattended install's token is in /etc/lesto, which --purge deletes; a plain uninstall keeps it."""
+        self.preinstall(running=False)
+        self.token_file.write_text("lt_SECRET_VALUE\n")
+        self.token_file.chmod(0o600)
+        r = self.run_uninstall()
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.token_file.read_text(), "lt_SECRET_VALUE\n")
+        self.assertEqual(self.mode(self.token_file), 0o600)
+        r = self.run_uninstall("--purge", "--yes", script=self.fresh_copy())
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn(f"removed {self.config.parent}", r.out)
+        self.assertFalse(self.token_file.exists() or self.config.parent.exists())
+        self.assertNotIn("lt_SECRET_VALUE", r.text)
+
+    def test_purge_accepts_this_install_s_own_link(self):
+        for target in (self.opt / "bin" / "lesto", self.opt):    # link_is_ours: a link into the tree
+            with self.subTest(target=str(target)):
+                self.preinstall(running=False)
+                self.bin_link.unlink()
+                self.bin_link.symlink_to(target)
+                r = self.run_uninstall("--purge", "--yes")
+                self.assertEqual(r.rc, 0, r.text)
+                self.assertFalse(self.data.exists() or os.path.lexists(self.bin_link))
+
+    def test_after_the_venv_service_is_uninstalled_the_zip_leftovers_can_be_removed(self):
+        self.preinstall(running=False)
+        self.unit.write_text(self.venv_unit_text())
+        self.assertEqual(self.run_uninstall().rc, 2)
+        self.unit.unlink()                                       # `lesto service uninstall` from the venv
+        r = self.run_uninstall()
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertFalse(self.opt.exists())
+        self.assertTrue(self.data.exists())
+
     def test_the_unit_marker_must_start_the_first_line(self):
         self.preinstall(running=False)
         self.unit.write_text("[Unit]  # lesto packaged install: mentioned, not a marker\n")
@@ -1755,21 +3162,23 @@ class WrapperAsRoot(unittest.TestCase):
         shutil.copy2(WRAPPER, self.tmp / "tree" / "bin" / "lesto")
         os.chmod(self.tmp / "tree" / "bin" / "lesto", 0o755)
         py = self.tmp / "tree" / "python" / "bin" / "python3"
-        py.write_text('#!/bin/sh\necho "PY $*"\n')
+        py.write_text('#!/bin/sh\necho "PY $*"\necho "ENV data=${LESTO_DATA_DIR:-} config=${LESTO_CONFIG_FILE:-} log=${LESTO_LOG_FILE:-} umask=$(umask)"\n')
         py.chmod(0o755)
         self.stubs = self.tmp / "stubs"
         self.stubs.mkdir()
-        for name, body in {"id": 'echo "${FAKE_UID:-0}"\n', "uname": 'echo "${FAKE_UNAME_S:-Linux}"\n',
+        for name, body in {"id": 'if [ "$1" = -un ]; then echo "${FAKE_USER:-someone}"; else echo "${FAKE_UID:-0}"; fi\n', "uname": 'echo "${FAKE_UNAME_S:-Linux}"\n',
                            "runuser": 'echo "runuser $*"\n', "sudo": 'echo "sudo $*"\n'}.items():
             (self.stubs / name).write_text("#!/bin/sh\n" + body)
             (self.stubs / name).chmod(0o755)
 
-    def run_wrapper(self, *args, uid=0, uname="Linux", extra_path=""):
-        env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin{extra_path}", FAKE_UID=uid, FAKE_UNAME_S=uname)
+    def run_wrapper(self, *args, uid=0, uname="Linux", extra_path="", user="someone", **more):
+        env = clean_env(PATH=f"{self.stubs}:/usr/bin:/bin{extra_path}", FAKE_UID=uid, FAKE_UNAME_S=uname, FAKE_USER=user,
+                        **more)
         return subprocess.run(["sh", str(self.tmp / "tree" / "bin" / "lesto"), *args], env=env, capture_output=True, text=True)
 
     def test_data_subcommands_run_as_the_service_account_with_the_packaged_paths(self):
-        for args in (("snapshot", "--reason", "x"), ("db", "current"), ("restore",), ("token", "create", "a", "--scope", "admin", "--local")):
+        for args in (("snapshot", "--reason", "x"), ("db", "current"), ("restore",), ("token", "create", "a", "--scope", "admin", "--local"),
+                     ("user", "add", "ada", "--admin", "--local"), ("user", "list", "--local")):
             r = self.run_wrapper(*args)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertTrue(r.stdout.startswith("runuser -u lesto -- env "), r.stdout)
@@ -1784,6 +3193,31 @@ class WrapperAsRoot(unittest.TestCase):
             r = self.run_wrapper(*args, uid=uid)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertTrue(r.stdout.startswith("PY -I -m lesto"), (args, r.stdout))
+
+    def test_the_service_account_itself_gets_the_packaged_paths(self):
+        """`sudo -u lesto lesto user add NAME --admin --local` finds the installed service's data and settings by
+        itself (TKT-257; the deploy guide had to pass them by hand, TKT-297)."""
+        for args in (("user", "add", "ada", "--admin", "--local"), ("token", "list", "--local"), ("db", "current")):
+            r = self.run_wrapper(*args, uid=987, user="lesto")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.splitlines(), [
+                "PY -I -m lesto " + " ".join(args),
+                "ENV data=/var/lib/lesto config=/etc/lesto/config.env log=/var/log/lesto/server.log umask=0077"], args)
+        r = self.run_wrapper("user", "list", "--local", uid=250, user="_lesto", uname="Darwin")
+        self.assertIn("ENV data=/Library/Application Support/Lesto config=/etc/lesto/config.env "
+                      "log=/Library/Logs/Lesto/server.log", r.stdout)
+
+    def test_a_path_the_service_account_set_itself_is_kept(self):
+        r = self.run_wrapper("user", "list", "--local", uid=987, user="lesto", LESTO_DATA_DIR="/srv/elsewhere")
+        self.assertIn("ENV data=/srv/elsewhere config=/etc/lesto/config.env", r.stdout)
+
+    def test_another_user_gets_no_packaged_paths(self):
+        for args in (("user", "list", "--local"), ("token", "list", "--local")):
+            r = self.run_wrapper(*args, uid=1000, user="ada")
+            self.assertEqual(r.stdout.splitlines()[0], "PY -I -m lesto " + " ".join(args))
+            self.assertIn("ENV data= config= log= ", r.stdout)
+        r = self.run_wrapper("board", "TKT", uid=987, user="lesto")     # the HTTP client: not a data command
+        self.assertIn("ENV data= config= log= ", r.stdout)
 
     def test_a_mac_uses_sudo_and_the_underscore_account(self):
         (self.stubs / "runuser").unlink()

@@ -20,8 +20,8 @@ state.onLoginPage = true;  // a 401 here is an answer (not signed in, wrong pass
 function signInError(e) {
   if (!(e instanceof ApiFailure)) return 'Lesto can’t be reached. Check your connection and try again.';
   if (e.status === 401) return 'Wrong username or password.';
-  if (e.status === 429) return `Too many failed attempts. ${sentence(e.message)}`;
-  if (e.status === 409) return 'This Lesto has no user accounts yet. The first one is made at the terminal: lesto user add NAME --admin --local';
+  if (e.status === 429) return sentence(e.message) || 'Too many sign-in attempts. Try again later.';  // the server's own words, once (TKT-260)
+  if (e.status === 409) return 'This Lesto has no user accounts yet. The first one is made at the terminal: lesto user add NAME --admin --local (on a service install: sudo lesto setup --first-admin)';
   if (e.status === 403 && e.code === 'origin_not_allowed') return 'This address is not one the server accepts sign-ins from. Open Lesto at its own address and try again.';
   return sentence(e.message) || `Signing in failed (HTTP ${e.status}).`;
 }

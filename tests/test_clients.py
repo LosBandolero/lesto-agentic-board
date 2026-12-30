@@ -526,7 +526,7 @@ class EventSummaryTests(unittest.TestCase):
                          "P-1 created in backlog")
         self.assertEqual(self.ev("token.created", "x", {}, None, "token"), "token.created x")  # open enum
         self.assertTrue(self.m.compact_event({"type": "ticket.created", "subject": {"key": "P-1"},
-                                              "actor": {"principal": "local", "agent": None},
+                                              "actor": {"principal": "local", "agent": None, "display": "local", "service": False},
                                               "data": {"backfilled": True}})["backfilled"])
 
     def test_subject_shorthand(self):

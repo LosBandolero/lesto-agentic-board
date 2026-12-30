@@ -40,7 +40,7 @@ class TelegramCase(V1Case):
         cls.addClassCleanup(cls.fake.stop)
         cls.srv = Server(extra_env={"LESTO_TELEGRAM_TOKEN_FILE": "telegram-token",
                                     "LESTO_TELEGRAM_API_BASE": cls.fake.url, "LESTO_NOTIFY_POLL_SECONDS": "0.1",
-                                    "LESTO_PUBLIC_URL": "https://board.example", **cls.extra_env})
+                                    "LESTO_PUBLIC_URL": "https://board.tail0a1b2c.ts.net", **cls.extra_env})
         if cls.token:
             cls.write_token()
         cls.srv.start()
@@ -181,7 +181,7 @@ class PeopleApi(TelegramCase):
         self.assertEqual(out, {"sent": True, "detail": "sent"})
         (text,) = self.fake.texts("2100")
         self.assertIn("test message for Hal", text)
-        self.assertIn("https://board.example/", text)
+        self.assertIn("https://board.tail0a1b2c.ts.net/", text)
         self.assertEqual(self.fake.requests[-1]["token"], TOKEN, "through the real sender, with the server's token")
         self.assertEqual(self.ok("GET", "/people/Hal/deliveries"), {"items": [], "next_cursor": None},
                          "a test send stores nothing")
@@ -249,7 +249,7 @@ class NoToken(TelegramCase):
         wait_for(lambda: self.fake.texts("2400"), what="the message that waited for the token")
         self.assertEqual(self.fake.texts("2400"),
                          ["Night Train · NT-1\nAssigned to you by Amy\nWhile there was no token\n"
-                          "https://board.example/#NT"])
+                          "https://board.tail0a1b2c.ts.net/#NT"])
 
 
 class EndToEnd(TelegramCase):
@@ -270,10 +270,10 @@ class EndToEnd(TelegramCase):
         wait_for(lambda: len(self.fake.texts("3100")) >= 3, what="the comment and the move")
         time.sleep(0.5)
         self.assertEqual(self.fake.texts("3100"), [
-            "East Annex · EA-2\nAssigned to you by Amy\nFix login on mobile\nhttps://board.example/#EA",
-            'East Annex · EA-3\nNew comment from Amy\nTheir own\n"Which browser?"\nhttps://board.example/#EA',
+            "East Annex · EA-2\nAssigned to you by Amy\nFix login on mobile\nhttps://board.tail0a1b2c.ts.net/#EA",
+            'East Annex · EA-3\nNew comment from Amy\nTheir own\n"Which browser?"\nhttps://board.tail0a1b2c.ts.net/#EA',
             "East Annex · EA-3\nStatus changed from Backlog to In Progress by Amy\nTheir own\n"
-            "https://board.example/#EA"])
+            "https://board.tail0a1b2c.ts.net/#EA"])
         self.assertEqual(self.deliveries("Lou"), [("sent", "moved"), ("sent", "comment"), ("sent", "assigned")])
         first = self.ok("GET", "/people/Lou/deliveries?limit=1")
         self.assertIsNotNone(first["next_cursor"])

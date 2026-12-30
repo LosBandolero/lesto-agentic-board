@@ -40,6 +40,11 @@ export type People = Record<string, Person>;
 export interface Attribution {
   principal: string | null;
   agent: string | null;
+  /** The name to show (TKT-320): "principal via agent" under accounts, the agent's name without them. Absent on
+   * a server from before it. */
+  display?: string | null;
+  /** The principal is a service token (TKT-320). Absent on a server from before it. */
+  service?: boolean;
 }
 
 /** A token's scope, and what a role may do (ADR-0017 §2): viewer = read, member = write, admin = admin. */
@@ -57,6 +62,25 @@ export interface User {
   must_change_password: boolean;
   created_at: string;
   password_changed_at: string | null;
+}
+
+/** An API token (openapi Token): never its secret. `user` is the owner's username; null for a service token, which
+ * acts under its own `name`. */
+export interface Token {
+  id: number;
+  name: string;
+  scope: Scope;
+  user: string | null;
+  created_by: Attribution;
+  created_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  last_used_at: string | null;
+}
+
+/** The answer of POST /tokens and POST /me/tokens (openapi TokenCreated): the only time the secret is sent. */
+export interface TokenCreated extends Token {
+  secret: string;
 }
 
 /** GET /me, and the answer of POST /session (openapi Me): who the request acts as. `auth` is how it was
@@ -143,7 +167,7 @@ export interface HealthDatabase {
   warnings?: string[];
 }
 
-/** `exposed`, `backups` and `database` need the read scope (token-free mode is admin, so the board has them). */
+/** `exposed`, `backups`, `database` and `warnings` need the read scope (token-free mode is admin, so the board has them). */
 export interface Health {
   ok: boolean;
   version: string;
@@ -152,6 +176,8 @@ export interface Health {
   exposed?: boolean;
   backups?: HealthBackups;
   database?: HealthDatabase;
+  /** How the server is reached: a public URL without https, a bind without a public URL, too wide a proxy trust (TKT-296). */
+  warnings?: string[];
 }
 
 // ---- projects and the board ------------------------------------------------------------------------------
@@ -326,7 +352,7 @@ export interface EventPage {
 }
 
 /** One change as the activity feed shows it (feed.js eventChanges): a ticket event split per field, newest first
- * in a list. `actor` is the agent (else the principal) as text. */
+ * in a list. `actor` is who did it as a key (api.js actorOf().key): the principal under accounts, else the agent. */
 export interface ActivityEntry {
   ticket: TicketKey;
   title: string;
@@ -336,6 +362,11 @@ export interface ActivityEntry {
   old: string | null;
   new: string | null;
   actor: string;
+  /** The name to show for `actor` (api.js actorOf().label), and whether `actor` is an authenticated principal. */
+  by?: string;
+  account?: boolean;
+  /** The service token the change was written through (actorOf().token), '' or absent when none. */
+  token?: string;
   at: Timestamp;
 }
 

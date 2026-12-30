@@ -5,6 +5,8 @@
 - Date: 2026-11-17
 - Note (2026-12-04): Jenkins is gone ([ADR-0014](0014-ci-through-foreman.md)). Where this ADR names Jenkins, its
   stages or the CI users (TKT-204), that part needs a new design; no CI runs installer tests today.
+- Amended 2026-12-28 (TKT-310): the layout of §3 is a contract, and a virtual environment made by root is a second
+  way to meet it. See "Amendment 2026-12-28" at the end.
 - Deciders: the owner (decisions on TKT-191 and the zip plan of 2026-11-17), software-architect (design)
 - Tickets: epic TKT-190; this design TKT-192. It unblocks TKT-193 (database rules for the wizard, Sven), TKT-194
   (credentials, Leo), TKT-195 (`releases/` layout and `bin/build-release`, Tomas), TKT-196 (the `lesto setup`
@@ -370,8 +372,9 @@ as `_lesto`, not as root. That source is old and today's launchd is closed, so t
 macOS; if a test on TKT-199's VM shows root opening it, the plist gets the same change (drop the two keys; the
 server already opens the file whenever stdout is not it).
 
-**Not verified without a Linux VM** (TKT-298): the start under a real systemd, and that a dangling link planted as
-`lesto` is not created at the next restart.
+**Update 2026-12-29.** The start under a real systemd, and that a dangling link planted as `lesto` is not created at
+the next restart, were run in TKT-298 on Debian 12 and Ubuntu 24.04 (arm64, local virtual machines). The macOS
+LaunchDaemon part above is still not verified.
 
 ### 5. The wizard and the credentials contract (what TKT-193, TKT-194 and TKT-196 implement)
 
@@ -437,8 +440,9 @@ server already opens the file whenever stdout is not it).
 | `LESTO_SETUP_BIND` | `loopback` \| `all` | `loopback` |
 | `LESTO_SETUP_PG_HOST`, `_PG_PORT`, `_PG_NAME`, `_PG_USER`, `_PG_SSLMODE` | as interactive | `5432`, `lesto`, `lesto`, per host |
 | `LESTO_SETUP_PG_PASSWORD_FILE` or `LESTO_SETUP_PG_PASSWORD` | the password | required for PostgreSQL |
+| `LESTO_SETUP_PUBLIC_URL` | an `http(s)://` address, or `none` | left out: the `LESTO_PUBLIC_URL` already in `config.env` stays; `none` removes it (TKT-296: a public address makes Lesto require accounts from its first start) |
 | `LESTO_SETUP_SKIP_DB_TEST` | `1` | off; only for a database that is not reachable at install time, with a loud note |
-| `LESTO_SETUP_TOKEN_FILE` | a path | `/etc/lesto/admin-token`; where `install.sh` writes the first admin token when `BIND=all` (read by install.sh, not by the wizard) |
+| `LESTO_SETUP_TOKEN_FILE` | a path | `/etc/lesto/admin-token`; where `install.sh` writes the first admin token: when the settings the wizard left require accounts, or `BIND=all` (TKT-336; read by install.sh, not by the wizard) |
 
 No prompts in unattended mode; a missing or invalid answer is exit 2 with one line naming the key.
 
@@ -473,7 +477,8 @@ for the few OS-specific commands (service account creation, quarantine, the `les
 plan), `--dry-run`, `--help`. Nothing that overrides paths: there is no `LESTO_INSTALL_ROOT` or test root
 (TKT-176's lesson: an exported test override is a loaded gun in an operator's shell). Tests run in VMs (§8).
 
-**Steps, in order:**
+**Steps, in order** (these are `install.sh`'s; a server from pip has no `install.sh`, and `lesto setup` and
+`lesto service install` do the account, the directories and the unit there: see the amendment of 2026-12-28):
 
 1. **Preflight, before anything is written.** Root; `uname -s` equals `OS` and `uname -m` maps to `ARCH` in
    `build-info.env`, else exit 2 *"this zip is for linux-x86_64; this machine is linux-arm64; download
@@ -531,8 +536,8 @@ plan), `--dry-run`, `--help`. Nothing that overrides paths: there is no `LESTO_I
 9. **Service:** `lesto service install` (writes the file with the marker, `daemon-reload`/`bootstrap`, enable,
    start), then wait up to 60 s for `GET /api/v1/health` on the configured port to answer 200. With PostgreSQL
    unreachable, health is 200 with `reachable: false`; that counts as started and is reported as such.
-10. **The first admin token, when the bind is `all`** (the wizard recorded the choice, step 8; fresh install or
-    `--reconfigure` that switched to `all`). Only now does a database exist at head, so `install.sh` runs, as the
+10. **The first admin token, when the settings require accounts or the bind is `all`** (as the wizard left
+    them, step 8; fresh install or `--reconfigure`; until TKT-336 only for `all`). Only now does a database exist at head, so `install.sh` runs, as the
     service account and with the three path variables of §3 exported,
     `lesto token create --local admin --scope admin` (TKT-84; it writes into the running server's database, which
     is what `--local` is for). Interactive: the token is printed **once** on the terminal and stored nowhere.
@@ -540,7 +545,14 @@ plan), `--dry-run`, `--help`. Nothing that overrides paths: there is no `LESTO_I
     `root:root` before the secret is written, and the output names the path, never the token, so an installer log
     holds no secret. With PostgreSQL unreachable at this point the token can't be made: the install still
     succeeds, says so, and prints the command to run later. A loopback install makes no token (token-free mode on
-    loopback, as today).
+    loopback, as today). *Amended 2026-12-29 (TKT-336):* the step also runs on a loopback bind when the settings
+    the wizard left require accounts (`LESTO_AUTH`, `LESTO_REQUIRE_TOKEN` or a public `LESTO_PUBLIC_URL`).
+    `install.sh` does not read or name them: it asks `lesto/configaccess.py` (`main(["access", FILE])`:
+    `accounts` or `open`), which reads `config.env` as the server does (the first line of a key wins), because a service install now requires accounts by default
+    (TKT-335) and the `lesto` command and agents on the machine would otherwise get 401. It never makes a second
+    token: not over an existing token file, and not while `lesto token list --local --json` (added for this: a
+    token's name can hold anything, so the table for people is not parsed) lists an admin token that is neither
+    revoked nor expired.
 11. **Verify and finish.** Print the board URL, the log path, the MCP registration line, the CLI hint, and where
     the data is. On an upgrade, remove `/opt/lesto.prev` only now.
 12. **Upgrade failed to start** (no healthy answer within 60 s): if health's `schema_revision` is unchanged from
@@ -726,7 +738,8 @@ is the owner's step and outside this ADR.
 
 - **System Python** (TKT-191 Q1 option B). Rejected by the owner: the four supported distributions ship four
   different Pythons, macOS ships none that is new enough, and the installer would need the network and a
-  package manager.
+  package manager. (For the zip. A venv that root makes from the distribution's Python and fills with pip became a
+  second supported route on Linux in the amendment of 2026-12-28, TKT-310.)
 - **A venv inside the zip, or `pip install --target` with `PYTHONPATH`.** A venv is not relocatable; a target dir
   needs `PYTHONPATH`, which `-I` rightly ignores and which users override by accident. Installing into the bundled
   interpreter's own site-packages is the shape PBS is made for.
@@ -810,3 +823,147 @@ database-admin and an architect comment, as ADR-0010 §10 requires.
 8. **Confirmation** that installer tests may use the CI host's PostgreSQL 15/18 with throwaway databases
    (TKT-191 item 4), and that the live checkout's machine never gets a packaged install (the guard of §6 step 2
    makes it impossible by accident).
+
+## Amendment 2026-12-28 (TKT-310): the layout is a contract, /opt/lesto is one way to meet it
+
+Design by software-architect in the ticket; the owner's direction of 2026-12-28 is that anyone installs Lesto from
+pip and serves it on their own domain.
+
+Section 3's paths are a contract between the installer, `lesto service`, `lesto setup` and `first_admin`: account
+`lesto`, `/etc/lesto`, `/var/lib/lesto`, `/var/log/lesto`, `lesto.service`, and a program tree that root owns. The
+zip installer meets it with `/opt/lesto` and a bundled Python. A second route meets it with a virtual environment
+created and filled by root (`/opt/lesto-venv` documented), installed by pip. `lesto service`, `lesto setup` and
+`lesto setup --first-admin` accept either route and refuse any other, after a check that no part of the program a
+root process runs, or a parent directory of it, is owned by another user or writable by a group or others (docs:
+TKT-310 design, lesto/layout.py). The venv's unit differs from the zip's in its first-line path, no Documentation
+line and `ExecStart=<prefix>/bin/python3 -I -m lesto serve`. The marker of ADR section 4 becomes
+`lesto packaged install: <prefix>`; a unit of one route is never rewritten by the other. `lesto service install`
+and `lesto setup` create the account and directories when missing, with install.sh's modes. pipx, `pip --user`,
+uvx and the system Python are refused because root and the service would run code a non-root user can change.
+Rollback tree, pre-upgrade snapshot and the automatic health-wait of install.sh are the zip route's only; the pip
+route has `pip install lesto==X`, `lesto snapshot` and `lesto restore`.
+
+What the implementation adds to that text, each a narrowing of the same rule:
+
+- The check walks every path one component at a time and tests each directory and each symbolic link it passes, not
+  only the resolved path and its parents: a link in a user's directory that points at a root-owned Python is
+  refused, because its owner can point it elsewhere.
+- A link inside the venv that leads outside it is tested the same way; the package must be loaded from inside the
+  venv (an editable install is refused); and the venv's path must be one a unit's `ExecStart` carries without
+  quoting.
+- The switch of the data commands to the service account (`db`, `restore`, `snapshot`, `user`, `token --local`; in
+  shell for the zip, in `lesto/layout.py` for a venv) happens only on a machine that has the service account and
+  its data directory. A root-owned venv without them, such as a container that runs `lesto serve` as root, is not a
+  server install and keeps its behaviour.
+- Linux only. On macOS a venv is not a service (`lesto service install` refuses); the launchd route stays the zip's.
+- `install.sh` and `uninstall.sh` read the unit's prefix, not just the marker words (TKT-333). The zip's scripts
+  accept `lesto.service` only when its whole first line is `# lesto packaged install: /opt/lesto` (then the end of
+  the line or a space); a marker with any other path is another route's unit, and `/usr/local/bin/lesto` as a link
+  to anything but `/opt/lesto/bin/lesto` (the link's text, not what it resolves to) is another install's command.
+  `install.sh` refuses both in its guards (exit 2, also with `--dry-run`): before the plan, the lock, the stop, the
+  snapshot, the tree and the wizard, so the other route's running service is never stopped. `uninstall.sh` refuses
+  on such a unit, `--purge` included, and `--purge` also refuses while `/usr/local/bin/lesto` is a file or a link
+  out of `/opt/lesto` (the last trace of a venv install whose data `lesto service uninstall` kept). A unit that is
+  a symbolic link is foreign whatever its target holds: the target may be a file someone other than root writes. Only the unit directory and `/usr/local/bin` are read, both root's: nothing
+  the service account owns decides, and since everything but the exact zip line refuses, a forged line can only
+  cause a refusal. A path from the unit or the link is printed only when it is made of the `SAFE_PREFIX` characters.
+- (TKT-334, architect's rulings on the ticket, after the run on real Linux.) Check 5 also reads modes: the walk
+  that tests owners and write bits lists every regular file the service account cannot read and every directory
+  it cannot list and enter (`__pycache__` excepted), and `lesto setup` and `lesto service install`
+  refuse with `sudo chmod -R go+rX <venv>`. It is read only after the owner test passed, so the modes are root's
+  own; links are not followed. ACLs are not read here either: a file whose mode lets the account read but whose
+  ACL denies it passes, and the reverse is refused. Only the commands that make or reconfigure the service ask
+  this (`lesto setup`, `lesto service install`): the data commands' switch (`sudo lesto restore|snapshot|db|user`,
+  `token --local`), `service start|restart|stop|uninstall` and the first-admin step do not, so a restore during an
+  incident is never stopped by a stray unreadable file; the import test as the service account runs for all. A later `pip install` under root's umask 077 is the case: the import test of check
+  5 does not load an optional package (psycopg), and the server then blamed the driver's version; its log line now
+  carries the `PermissionError`.
+- (TKT-334.) `lesto service install` from a venv no longer says "enabled and started" unseen: `systemctl is-active`
+  twice, 2 s apart; not active is "enabled; started, but NOT running" and exit 1. No health request, no retry, no
+  rollback: those stay install.sh's. The zip's `lesto service install` is unchanged, because install.sh needs its
+  exit 0 to reach the health wait and the rollback; so is macOS. `lesto service uninstall` (systemd) prints a
+  second line naming what it kept: the data, settings and log directories, the account and the program (its
+  path is printed only when it has the characters a unit's `ExecStart` carries). A successful venv install adds
+  one line: it answered systemd, not the board yet; `lesto service status` or the health URL is the proof, and a
+  port already in use shows up after up to 60 s.
+
+- `prepare` puts the owner and mode of the three directories right but never of what is in them: it looks one
+  level into `/var/lib/lesto` and `/var/log/lesto` and refuses, with the `chown -R` command, when an entry is not
+  the service account's (a root-run command with `LESTO_DATA_DIR` set leaves a root-owned `lesto.db`: TKT-214).
+- The switch leaves root's directory (`chdir /`), closes every file above 2, drops every `LESTO_*`, `BATON_*` and
+  `TICKETING_*` variable before it adds the three paths, and after `setuid` proves that `setuid(0)` fails.
+- As root, `stop` and `uninstall` are refused from an install that fails the check (TKT-271 allowed them); the
+  refusal of `stop` gives the command that stops the service, that of `uninstall` the commands that remove the unit.
+
+Known limits, accepted (architect's review, 2026-12-28):
+
+- `install.sh` decides whether to make the first admin token from `/etc/lesto/config.env` alone (TKT-336). A
+  `LESTO_AUTH` or `LESTO_REQUIRE_TOKEN` given to the service another way (a systemd drop-in with `Environment=`)
+  wins in the server and is not seen by the installer; the unit has no drop-ins by design.
+- The check runs in the interpreter it examines. Whatever the invoker puts first runs as root before its first
+  line: a `sitecustomize` on `PYTHONPATH` with `sudo -E`, a user-owned `/usr/local/bin/lesto` link, a root shell
+  started from a user-owned venv. It stops an operator from making an unsafe install permanent; it cannot contain
+  a `lesto` that a hostile user wrote and root was talked into starting. `lesto setup` and `lesto service install`
+  warn when `/usr/local/bin/lesto` does not lead to this venv.
+- `sudo python3 -m lesto ...` from a directory another user can write imports that directory's `lesto/` as root
+  (TKT-334, seen on Debian 12 and Ubuntu 24.04: with `-m`, `sys.path[0]` is the current directory, so the planted
+  `lesto/__init__.py` runs before `layout.check_code`, which lives in the package it would have to protect). The
+  same class as `PYTHONPATH`, and the same answer: no code defence is possible, the entry point is the defence.
+  The documented command is `sudo lesto` (the `/usr/local/bin` link to `<venv>/bin/lesto`, whose `sys.path[0]` is
+  the root-owned `bin` directory), and the unit runs `python3 -I -m lesto`. Never run `sudo python3 -m lesto` (or
+  any `sudo python`) from a directory others can write; the guides and the link warning say so.
+- ACLs and extended attributes are not read.
+- The contents of the base Python's standard library are not walked, only its directories: the OS owns them, and a
+  pyenv or uv base owned by root but with writable files passes.
+- On Debian `/usr/local` is `root:staff` 2775, so a base Python or a venv there is refused. That is correct.
+- A root-run client command (`sudo lesto ls`) is not checked.
+- The installed client reads `LESTO_PORT` from `/etc/lesto/config.env` when no `LESTO_URL` is set, so a pipx user
+  on a server machine is pointed at the service's port, not 7777; `LESTO_URL` restores it.
+- Nothing of this route had run as root, on Linux, with a real account, systemd or pip when this was written. The
+  pip route was not to be called supported before TKT-298's list passed on Debian 12 and Ubuntu 24.04. **Update
+  2026-12-29:** it passed there (arm64, local virtual machines, real systemd, PostgreSQL 15 and 16); x86_64, SELinux
+  enforcing and a real server were not run, and SECURITY.md says so.
+
+## Amendment 2026-12-29 (TKT-335): the wizard closes a service install by default
+
+§5 gains one question and one managed key. After the public web address the wizard asks for the access
+(`accounts`, the default, or `local-only`; unattended `LESTO_SETUP_ACCESS`), and `LESTO_AUTH` joins the keys it
+manages in `/etc/lesto/config.env`: it writes `LESTO_AUTH=accounts` unless the answer is `local-only`, which writes
+no such line. The question is not asked, and `local-only` is exit 2, with network `all` or a public web address.
+A `config.env` that exists keeps its access when no answer is given. The exit codes, the files, their modes and
+owners, and "the wizard never starts the server, never opens the database, never makes a token or a user" are
+unchanged: its last lines name `sudo lesto setup --first-admin` and, because agents on the machine now need a
+token from the first start, `sudo lesto token create admin --scope admin --local`. `install.sh` is unchanged: it
+passes `LESTO_SETUP_ACCESS` through like every other answer, and still makes the first admin token by itself
+only for network `all`. The decision and its reasons are in
+[ADR-0017](0017-user-accounts-sessions-and-roles.md), amendment of 2026-12-29 (TKT-335).
+
+## Amendment 2026-12-29 (TKT-340): a service without its settings file, and what `service install` says
+
+§4: the unit and the plist are unchanged, and their `LESTO_CONFIG_FILE=/etc/lesto/config.env` line gains a
+meaning: a server started with it while the file does not exist requires accounts
+([ADR-0017](0017-user-accounts-sessions-and-roles.md), amendment of 2026-12-29, TKT-340). So the order "wizard,
+then service" of §6 is no longer what keeps a venv install closed; the zip's `install.sh` always ran the wizard
+first and exits before any service is installed when the wizard fails, and is unchanged.
+
+`lesto service install` from a venv (§4 as amended 2026-12-28) never refuses for the lack of a settings file and
+never writes one. After "enabled and started" and the line about what its look proves, it prints one of two
+blocks, or nothing, and exits 0:
+
+- no `/etc/lesto/config.env`: "No /etc/lesto/config.env: Lesto requires accounts and shows only its login page, on
+  port 7777", then the commands: `sudo lesto service stop`, `sudo lesto setup`, `sudo lesto service start` (§5:
+  the wizard refuses beside a running server, and this service was just started), `sudo lesto setup
+  --first-admin` and `sudo lesto token create admin --scope admin --local` (7777 is the server's own default: the
+  port the wizard would choose is in the file that is not there);
+- a file that leaves the board open, read with the reader that matches the server (`lesto/configaccess.py`;
+  a bind that is not loopback requires accounts too): a `WARNING` that the board is open without a login to
+  everything that reaches its port while it has no user, and the steps to close it. A warning only: an upgrade
+  stays as open as it was, and the choice is the operator's;
+- a file that requires accounts, or one that cannot be read: nothing.
+
+The zip's `install` (run by `install.sh`) and the macOS one print neither, and `start` and `restart` print nothing
+new: the server's own log line covers the missing file. `lesto service status` adds the line
+``access: no settings file at /etc/lesto/config.env: accounts are required until `sudo lesto setup` has written one``
+for an installed service of either route whose file is missing, and without the file its `port:` and `board:`
+lines give the server's default 7777 (review of 7d9866f, software-architect: they said 7654, the wizard's
+default, which contradicted the line below them).

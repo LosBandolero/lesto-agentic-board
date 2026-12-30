@@ -360,5 +360,5 @@ function wireHelpMenu() {
 
 export {
   REPO_URL, MCP_DOCS_URL, CLIENT_DOCS, mcpAddLine, mcpSetup, mcpHtml, cmdHtml, projectCount, guideSignature, refreshGuideDialog, agentMade, firstAgentTicket, guideSteps, guideAutoShows, suggestKey,
-  feedbackUrl, helpMenuHtml, guideHtml, emptyGuide, boardGuide, guideDialog, closeHelpMenu, wireHelpMenu,
+  feedbackUrl, helpMenuHtml, guideHtml, emptyGuide, boardGuide, guideDialog, closeHelpMenu, wireHelpMenu, copyText,
 };

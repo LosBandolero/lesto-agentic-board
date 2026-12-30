@@ -217,11 +217,11 @@ class LoginPageServed(unittest.TestCase):
         self.assertEqual(c.call("POST", V1 + "/session", {"username": "bob", "password": PW}, headers=same).status, 200)
         t = c.call("POST", V1 + "/projects/TP/tickets", {"title": "From the board"}, headers=same)
         self.assertEqual(t.status, 201, t.body)
-        self.assertEqual(t.body["created_by"], {"principal": "bob", "agent": None})
+        self.assertEqual(t.body["created_by"], {"principal": "bob", "agent": None, "display": "bob", "service": False})
         key = t.body["key"]
         self.assertEqual(c.call("PATCH", f"{V1}/tickets/{key}", {"status": "in_progress", "comment": "on it"}, headers=same).status, 200)
         comment = c.call("GET", f"{V1}/tickets/{key}/comments").body["items"][0]
-        self.assertEqual(comment["author"], {"principal": "bob", "agent": None})
+        self.assertEqual(comment["author"], {"principal": "bob", "agent": None, "display": "bob", "service": False})
         history = c.call("GET", f"{V1}/tickets/{key}/history").body["items"]
         self.assertEqual({(h["actor"]["principal"], h["actor"]["agent"]) for h in history}, {("bob", None)})
         self.assertEqual(c.call("DELETE", f"{V1}/tickets/{key}?", headers=same).status, 204,
@@ -323,7 +323,7 @@ class NoUsersIsAsBefore(ServerTestCase):
         self.project()
         self.assertEqual(get(self.srv, V1 + "/projects/TP/board")[0], 200)
         t = self.srv.ok("POST", V1 + "/projects/TP/tickets", {"title": "As always", "actor": "web"})
-        self.assertEqual(t["created_by"], {"principal": "local", "agent": "web"}, "the board still names itself")
+        self.assertEqual(t["created_by"], {"principal": "local", "agent": "web", "display": "web", "service": False}, "the board still names itself")
         c = Client(self.srv, origin=False)
         r = c.call("POST", V1 + "/session", {"username": "alice", "password": PW}, headers=(("Sec-Fetch-Site", "same-origin"),))
         self.assertEqual(error_code(r), (409, "conflict"), "the login page says the first user is made at the terminal")

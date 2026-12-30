@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from harness import ROOT, Server, ServerTestCase, assert_safe, free_port, load_server_module, sqlite_only
 
@@ -105,6 +106,64 @@ class DurabilityTests(unittest.TestCase):
             self.srv.get("/api/projects/DU/board")
             self.srv.ok("PATCH", "/api/tickets/DU-1", {"title": f"t{i}"})
         self.assertLess(open_fds(pid) - before, 15)
+
+
+class RestartHintByInstall(unittest.TestCase):
+    """TKT-334: the "already running" lines named bin/restart on a packaged install, which has no such file. The
+    sentence follows lesto.layout.detect(): bin/restart in a checkout, `sudo lesto service restart` for the zip and
+    for pip in a venv, and no command at all for anything else."""
+
+    BUSY = OSError(48, "Address already in use")
+
+    def setUp(self):
+        d = Path(tempfile.mkdtemp(prefix="lesto-hint-"))
+        self.addCleanup(shutil.rmtree, d, True)
+        self.m = load_server_module(d)
+
+    def lines(self, kind):
+        detect = (mock.Mock(side_effect=OSError("cannot look")) if kind is None
+                  else mock.Mock(return_value=self.m.layout.Install(kind, "/somewhere")))
+        with mock.patch.object(self.m.layout, "detect", detect):
+            return self.m.busy_port_service_line(self.BUSY), self.m.busy_port_hint(self.BUSY), \
+                self.m.instance_lock_hint()
+
+    def test_this_run_is_a_checkout_and_its_words_are_the_old_ones(self):
+        self.assertEqual(self.m.install_kind(), "checkout")
+        service, terminal, lock = self.lines("checkout")
+        self.assertEqual(service, f"cannot listen on {self.m.HOST}:{self.m.PORT} (Address already in use); another "
+                                  "Lesto instance is probably running. Use bin/restart, not install-service, to "
+                                  "restart. Exiting in 60s.")
+        self.assertIn(f"already running at http://127.0.0.1:{self.m.PORT} (bin/restart restarts it). To run", terminal)
+        self.assertIn("LESTO_DATA_DIR=/some/other/dir bin/start, then export", terminal)
+        self.assertIn("is already running (bin/restart restarts it). To run", lock)
+
+    def test_a_packaged_install_is_told_lesto_service_restart(self):
+        for kind in ("zip", "venv"):
+            with self.subTest(kind=kind):
+                service, terminal, lock = self.lines(kind)
+                self.assertEqual(service, f"cannot listen on {self.m.HOST}:{self.m.PORT} (Address already in use); "
+                                          "another Lesto instance is probably running. Use `sudo lesto service "
+                                          "restart` to restart the service. Exiting in 60s.")
+                self.assertIn(f"already running at http://127.0.0.1:{self.m.PORT} (sudo lesto service restart "
+                              "restarts the service). To run", terminal)
+                self.assertIn("LESTO_DATA_DIR=/some/other/dir lesto serve, then export", terminal)
+                self.assertIn("is already running (sudo lesto service restart restarts the service). To run", lock)
+                for line in (service, terminal, lock):
+                    self.assertNotIn("bin/", line)
+                    self.assertNotIn("install-service", line)
+
+    def test_an_install_that_is_neither_names_no_command(self):
+        for kind in ("other", None):        # None: detect() itself failed; a hint never stops the start
+            with self.subTest(kind=kind):
+                service, terminal, lock = self.lines(kind)
+                self.assertEqual(service, f"cannot listen on {self.m.HOST}:{self.m.PORT} (Address already in use); "
+                                          "another Lesto instance is probably running. Stop the other process "
+                                          "first. Exiting in 60s.")
+                self.assertIn(f"already running at http://127.0.0.1:{self.m.PORT}. To run", terminal)
+                self.assertIn("is already running. To run", lock)
+                for line in (service, terminal, lock):
+                    self.assertNotIn("restart", line)
+                    self.assertNotIn("bin/", line)
 
 
 @sqlite_only("the duplicate-instance guard on the SQLite file (Postgres: the lease, TKT-121)")

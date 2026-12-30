@@ -78,14 +78,17 @@ bin/lima-matrix destroy                    # delete the VMs and their disks when
 
 `smoke` does, per distribution, inside the VM and as root: unpack the zip (with `unzip`, installed from the distro's repositories if absent, so modes and symlinks survive; a failed unpack or a zip without `install.sh`/`uninstall.sh` stops that distro with `install` FAIL); `install.sh --unattended --yes`;
 `lesto service status` says running; the port is **read from `/etc/lesto/config.env`** and must be listening;
-`GET /api/v1/health` answers 200; **repair** (`install.sh` run again over the running install: the port must not
+`GET /api/v1/health` answers 200; **admin** (`lesto setup --first-admin --admin smoke-admin --password-stdin` as root
+creates the first administrator: nothing under the data dir may belong to anyone but `lesto`, `lesto user list
+--local` shows the user both as root and as the service account, a second run creates nothing, and health still
+answers 200; TKT-257); **repair** (`install.sh` run again over the running install: the port must not
 move and the service must come back healthy); `uninstall.sh` (the unit file, the process and the port are gone, the
 program tree is removed, the data and settings are kept); then `uninstall.sh --purge --yes` (data, settings, logs
 and the `lesto` account are gone too, and again no unit, process or port). It prints a table:
 
 ```
-DISTRO       install  status   port     health   repair   uninstall purge
-debian12     PASS     PASS     PASS     PASS     PASS     PASS      PASS
+DISTRO       install  status   port     health   admin    repair   uninstall purge
+debian12     PASS     PASS     PASS     PASS     PASS     PASS     PASS      PASS
 ...
 ```
 

@@ -202,10 +202,16 @@ quickstart (`claude mcp add --scope user lesto -e LESTO_URL=http://127.0.0.1:778
 
 A package keeps its data in `~/Library/Application Support/lesto` (macOS) or `~/.local/share/lesto` (Linux), not
 in the checkout. `lesto restore` lists and restores its snapshots. What PyPI installs is the `lesto` command only:
-`lesto serve` in the foreground, `lesto mcp` and the CLI. A package cannot install itself as a
-service: `lesto service install` refuses and changes nothing (it belongs to the release zip's installer). For a
-service, clone the repository and run `bin/setup`, then `bin/install-service` in the clone. The clone keeps its own
-`data/`, empty at first; your tickets stay in the package's folder until you copy them
+`lesto serve` in the foreground, `lesto mcp` and the CLI.
+
+The package can also be the server of a team, on Linux: installed by root into a virtual environment of its own
+(`sudo python3 -m venv /opt/lesto-venv`), `sudo lesto setup`, `sudo lesto service install` and
+`sudo lesto setup --first-admin` give it a service account, a systemd unit and the first administrator
+([operating.md, Server from pip][docs/operating.md#server-from-pip]). A `pipx`, `uvx` or `pip install --user`
+install cannot be that server: `lesto service install` refuses there and changes nothing, because root and the
+service would run code that your own user can change. On macOS, or to keep the service in your own account, clone
+the repository and run `bin/setup`, then `bin/install-service` in the clone. The clone keeps its own `data/`, empty
+at first; your tickets stay in the package's folder until you copy them
 ([operating.md][docs/operating.md#from-a-package-to-a-service-in-a-clone]).
 
 ## What Lesto is, and is not
@@ -218,9 +224,11 @@ first-class: every change records which agent made it, and the board shows their
 
 - **A Jira replacement for big teams.** No sprints, estimates, dashboards, custom fields, permissions per project,
   email notifications or integrations marketplace.
-- **For the open internet.** There are user accounts and roles, but no TLS, no single sign-on or MFA and no
-  per-project permissions. Keep it on `127.0.0.1` and reach it from other devices through Tailscale or a TLS
-  proxy ([Remote access](#remote-access), [SECURITY.md][SECURITY.md#threat-model]).
+- **For the open internet at large.** There are user accounts and roles, but no TLS, no single sign-on or MFA, no
+  per-project permissions and no independent audit. Keep a checkout, `lesto serve` or a pipx install on `127.0.0.1`
+  and reach it from other devices through Tailscale or a TLS proxy ([Remote access](#remote-access)). A service
+  install with accounts behind a TLS proxy is supported on a public address for a small team
+  ([SECURITY.md][SECURITY.md#threat-model], [docs/deploy-public-server.md]).
 - **A hosted service.** There is no cloud version; you run it.
 - **Highly available.** Exactly one server per database. It restarts itself and restores itself from snapshots, but
   it is down while its machine is (a laptop that sleeps takes the board with it).
@@ -305,10 +313,11 @@ create a user first ([Add logins](#add-logins-for-a-team)), then put something i
   board's `https://<live-host>.<tailnet>.ts.net/` address; `bin/remote-access --off` stops it.
 - **A reverse proxy with TLS** (Caddy, nginx) for your own domain.
 
-Both connect from 127.0.0.1, so **while no user exists everyone they let in acts as the admin**. Set
+Both connect from 127.0.0.1, so **while no user exists everyone they let in acts as the admin** (a service install is not token-free: see
+[SECURITY.md][SECURITY.md#threat-model]). Set
 `LESTO_PUBLIC_URL` to the `https://` address so the session cookie is `Secure`. Setting `LESTO_HOST` to a
 non-loopback address (`0.0.0.0`, a LAN IP) is refused unless you also set `LESTO_ALLOW_REMOTE=1`; then a login or a
-token is always required and nothing is encrypted. Never expose Lesto to the open internet. Setup and configs:
+token is always required and nothing is encrypted. Do not expose a checkout, `lesto serve` or a pipx install to the open internet. Setup and configs:
 [docs/operating.md, Remote access][docs/operating.md#7-remote-access] and
 [docs/reference.md, Listening off-loopback][docs/reference.md#listening-off-loopback-tkt-57].
 
@@ -321,6 +330,7 @@ token is always required and nothing is encrypted. Never expose Lesto to the ope
 | [docs/reference.md] | every setting, the database options, API tokens, request checks and limits, board features, workflows, the CLI |
 | [docs/integration-guide.md] | scripts, CI and bots on the REST API, with recipes |
 | [docs/api-v1.md], [docs/api/openapi-v1.json] | the `/api/v1` reference (also served at `/api/v1/openapi.json`) |
+| [docs/deploy-public-server.md] | putting Lesto on a fresh Linux server with Caddy, HTTPS and your own domain (run in local virtual machines, not yet on a real server) |
 | [docs/operations/postgres.md] | running on PostgreSQL |
 | [docs/operations/wizard-database-rules.md] | what the setup wizard checks for SQLite and PostgreSQL |
 | [docs/architecture.md], [docs/adr/][docs/adr/README.md] | how it is built and why |
@@ -337,8 +347,13 @@ before you update. The version is in the [`VERSION`][VERSION] file, `lesto --ver
 `/api/...` routes are deprecated.
 
 What exists: the board, agents over MCP, the REST API and CLI, API tokens, user accounts with three roles and web
-login, SQLite or PostgreSQL. Not built yet: user administration in the board, per-project roles, single sign-on, a
-Docker image. No dates are promised.
+login, SQLite or PostgreSQL. Not built yet: per-project roles, single sign-on, multi-factor sign-in, a Docker
+image. No dates are promised.
+
+Security: supported on a public address for a small team as a service install with accounts behind a TLS proxy. It was
+run on Debian 12 and Ubuntu 24.04 (arm64) in local virtual machines, not on x86_64, with SELinux enforcing, behind a
+real domain or exposed to the internet, and nobody outside the project has audited it
+([SECURITY.md][SECURITY.md#threat-model]).
 
 ## Contributing and security
 
@@ -393,12 +408,14 @@ installed by `bin/setup --postgres`) is LGPL-3.0 and is not included in this rep
 [docs/api/deprecation-policy.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/api/deprecation-policy.md
 [docs/api/openapi-v1.json]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/api/openapi-v1.json
 [docs/architecture.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/architecture.md
+[docs/deploy-public-server.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/deploy-public-server.md
 [docs/images/board.png]: https://raw.githubusercontent.com/LosBandolero/lesto-agentic-board/main/docs/images/board.png
 [docs/integration-guide.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/integration-guide.md
 [docs/mcp.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/mcp.md
 [docs/operating.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md
 [docs/operating.md#10-telegram-notifications-optional]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#10-telegram-notifications-optional
 [docs/operating.md#7-remote-access]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#7-remote-access
+[docs/operating.md#server-from-pip]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#server-from-pip
 [docs/operating.md#from-a-package-to-a-service-in-a-clone]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#from-a-package-to-a-service-in-a-clone
 [docs/operating.md#restarting]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operating.md#restarting
 [docs/operations/postgres.md]: https://github.com/LosBandolero/lesto-agentic-board/blob/main/docs/operations/postgres.md

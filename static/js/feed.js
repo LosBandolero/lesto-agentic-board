@@ -5,10 +5,10 @@ import { state } from './state.js';
 import { getSeen, setSeen } from './settings.js';
 import { $, dayLabel, drawer, esc, hhmm, pq, statusLabel } from './util.js';
 import { md } from './markdown.js';
-import { peopleOf, personIn, speaker } from './people.js';
-import { whoHtml } from './faces.js';
+import { peopleOf, personIn, shownAs } from './people.js';
+import { tokenMarkHtml, whoHtml } from './faces.js';
 import { typeIcon } from './cards.js';
-import { actorName, api } from './api.js';
+import { actorOf, api } from './api.js';
 import { isOwnActor } from './session.js';
 import { ticketDialog } from './ticket-dialog.js';
 /** @typedef {import('../../types/api').ActivityEntry} ActivityEntry @typedef {import('../../types/api').People} People */
@@ -42,8 +42,9 @@ function changeText(v, field) {
  * @param {ApiEvent} ev @returns {ActivityEntry[]} */
 function eventChanges(ev) {
   if (ev.subject?.type !== 'ticket') return [];
+  const by = actorOf(ev.actor);
   const d = ev.data || {}, base = { ticket: /** @type {import('../../types/api').TicketKey} */ (ev.subject.key),
-    title: d.ticket?.title || '', type: d.ticket?.type || '', actor: actorName(ev.actor), at: ev.occurred_at };
+    title: d.ticket?.title || '', type: d.ticket?.type || '', actor: by.key, by: by.label, account: by.account, token: by.token, at: ev.occurred_at };
   /** @type {{ field: string, old: string | null, new: string | null }[]} */
   const out = [];
   if (ev.type === 'ticket.created') out.push({ field: 'created', old: null, new: d.ticket?.status || d.status || null });
@@ -89,7 +90,7 @@ async function loadUnread() {
         || (/** @type {EventPage} */ (await api('GET', '/events?order=desc&limit=1'))).items[0]?.occurred_at || '1970-01-01T00:00:00Z';
       setSeen(seen);
     }
-    const others = (await feedEntries({ project: proj, since: seen, limit: 500, pages: BADGE_PAGES })).filter(e => !isOwnActor(e.actor));
+    const others = (await feedEntries({ project: proj, since: seen, limit: 500, pages: BADGE_PAGES })).filter(e => !isOwnActor(e.actor, e.account));
     if (proj !== state.current) return;
     state.unseenCount = others.length;
     const keys = new Set(others.map(e => e.ticket));
@@ -139,6 +140,42 @@ function fillTitles(list) {
   for (const e of list) if (e.title && !known.has(e.ticket)) known.set(e.ticket, { title: e.title, type: e.type });
   for (const e of list) { const k = known.get(e.ticket); if (k) { e.title = k.title; e.type = k.type; } }
 }
+/** The feed filter's options for the entries shown, sorted: [value, label]. The value is the entry's `actor`, which
+ * `/events?actor=` matches (a principal, or an agent's name). An account's name (a user, a token) is listed as it
+ * is; only a name from a board without accounts can be one of the projects' agents (TKT-320).
+ * @param {ActivityEntry[]} list @param {People} everyone @returns {[string, string][]} */
+function feedActors(list, everyone) {
+  const accounts = new Set(list.filter(e => e.account).map(e => e.actor));
+  return [...new Set(list.map(e => e.actor).filter(Boolean))].sort().map(a => [a, accounts.has(a) ? a : actorLabel(a, everyone)]);
+}
+/** The feed's markup for `list` (newest first); entries after `seen` by somebody else are unread.
+ * @param {ActivityEntry[]} list @param {string} seen */
+function feedHtml(list, seen) {
+  // changes to one ticket by one actor within 2 minutes read as one item, even when other
+  // changes landed in between (agents often touch several tickets in the same second)
+  const groups = [];
+  for (const e of list) {
+    const t = new Date(e.at);
+    const shown = shownAs({ key: e.actor || '', label: e.by || e.actor || '', account: !!e.account, token: e.token || '' }, e.field === 'comment' ? e.new : '', peopleOf(e.ticket));
+    // under accounts the name is the server's text ("bob via claude"): two agents of one user are two items
+    const who = shown.who, label = e.account ? shown.name : '';
+    // any (twice): a Date subtracts as its time value
+    const g = groups.slice(-8).reverse().find(g => g.ticket === e.ticket && g.who === who && g.label === label && g.token === (e.token || '') && /** @type {any} */ (new Date(g.items[g.items.length - 1].at)) - /** @type {any} */ (t) < 120000);
+    if (g) g.items.push(e);
+    else groups.push({ ticket: e.ticket, title: e.title, type: e.type, actor: e.actor, account: !!e.account, token: e.token || '', who, label, at: e.at, items: [e] });
+  }
+  let day = '', html = '';
+  for (const g of groups) {
+    const dl = dayLabel(g.at);
+    if (dl !== day) { html += `<div class="feed-day">${esc(dl)}</div>`; day = dl; }
+    const unread = !isOwnActor(g.actor, g.account) && g.ticket.startsWith(state.current + '-') && g.at > seen;
+    html += `<div class="feed-item${unread ? ' unread' : ''}" data-open="${esc(g.ticket)}">
+      <div class="top">${typeIcon(g.type)}<b>${esc(g.ticket)}</b><span class="t">${esc(g.title)}</span></div>
+      <div class="who who-row">${whoHtml(g.who, peopleOf(g.ticket), 'someone', g.label)}${tokenMarkHtml(g.token)} · ${hhmm(g.at)}</div>
+      ${g.items.slice().reverse().map(e => `<div class="ch">${describe(e)}</div>`).join('')}</div>`;
+  }
+  return html;
+}
 /** @param {boolean} [keepScroll] */
 async function loadFeed(keepScroll) {
   const body = $('#feedBody'), scope = $('#feedScope').value, actor = $('#feedActor').value;
@@ -151,29 +188,8 @@ async function loadFeed(keepScroll) {
   const seen = getSeen() || '';
   // actor filter: keep the list of everyone seen so far
   const sel = $('#feedActor'), known = new Set([...sel.options].map(o => o.value));
-  const everyone = Object.assign({}, ...state.projects.map(p => p.people || {}));
-  [...new Set(list.map(e => e.actor).filter(Boolean))].sort().forEach(a => { if (!known.has(a)) sel.add(new Option(actorLabel(a, everyone), a)); });
-  // changes to one ticket by one actor within 2 minutes read as one item, even when other
-  // changes landed in between (agents often touch several tickets in the same second)
-  const groups = [];
-  for (const e of list) {
-    const t = new Date(e.at);
-    const who = speaker(e.actor || '', e.field === 'comment' ? e.new : '', peopleOf(e.ticket));
-    // any (twice): a Date subtracts as its time value
-    const g = groups.slice(-8).reverse().find(g => g.ticket === e.ticket && g.who === who && /** @type {any} */ (new Date(g.items[g.items.length - 1].at)) - /** @type {any} */ (t) < 120000);
-    if (g) g.items.push(e);
-    else groups.push({ ticket: e.ticket, title: e.title, type: e.type, actor: e.actor, who, at: e.at, items: [e] });
-  }
-  let day = '', html = '';
-  for (const g of groups) {
-    const dl = dayLabel(g.at);
-    if (dl !== day) { html += `<div class="feed-day">${esc(dl)}</div>`; day = dl; }
-    const unread = !isOwnActor(g.actor) && g.ticket.startsWith(state.current + '-') && g.at > seen;
-    html += `<div class="feed-item${unread ? ' unread' : ''}" data-open="${esc(g.ticket)}">
-      <div class="top">${typeIcon(g.type)}<b>${esc(g.ticket)}</b><span class="t">${esc(g.title)}</span></div>
-      <div class="who who-row">${whoHtml(g.who, peopleOf(g.ticket), 'someone')} · ${hhmm(g.at)}</div>
-      ${g.items.slice().reverse().map(e => `<div class="ch">${describe(e)}</div>`).join('')}</div>`;
-  }
+  feedActors(list, Object.assign({}, ...state.projects.map(p => p.people || {}))).forEach(([a, label]) => { if (!known.has(a)) sel.add(new Option(label, a)); });
+  const html = feedHtml(list, seen);
   body.innerHTML = html || '<div class="feed-empty">No activity yet.</div>';
   body.querySelectorAll('[data-open]').forEach((/** @type {HTMLElement} */ el) => el.onclick = (/** @type {Event} */ e) => { if (!/** @type {Element} */ (e.target).closest('a')) ticketDialog(/** @type {string} */ (el.dataset.open)); });
   body.querySelectorAll('.md a[data-open]').forEach((/** @type {HTMLElement} */ a) => a.onclick = (/** @type {Event} */ e) => { e.preventDefault(); e.stopPropagation(); ticketDialog(/** @type {string} */ (a.dataset.open)); });
@@ -199,5 +215,5 @@ function closeFeed() {
 
 export {
   loadUnread, showBadge, describe, actorLabel, loadFeed, openFeed, closeFeed, FEED_TYPES, FEED_PAGES, BADGE_PAGES, changeText, eventChanges,
-  feedEntries, fillTitles,
+  feedEntries, fillTitles, feedActors, feedHtml,
 };

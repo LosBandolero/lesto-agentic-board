@@ -421,13 +421,14 @@ class WithAUser(unittest.TestCase):
             self.assertFalse(reply["result"].get("isError"), (id_, reply))
         ticket = json.loads(replies[5]["result"]["content"][0]["text"])
         self.assertEqual((ticket["key"], ticket["status"]), ("TF-1", "in_progress"))
-        self.assertEqual([c["author"] for c in ticket["comments"]], ["qa-manual-engineer"])
+        self.assertEqual([c["author"] for c in ticket["comments"]], ["qa-manual-engineer"],
+                         "TKT-320: a service token's agent keeps its name")
         self.assert_no_secret(output, self.srv.log())
         # the service token's name is the principal; `actor` still names the agent
         r = self.srv_get("/api/v1/events?project=TF")
         actors = [e["actor"] for e in r["items"]]
-        self.assertIn({"principal": "agents", "agent": "backend-developer"}, actors)
-        self.assertIn({"principal": "agents", "agent": "qa-manual-engineer"}, actors)
+        self.assertIn({"principal": "agents", "agent": "backend-developer", "display": "backend-developer", "service": True}, actors)
+        self.assertIn({"principal": "agents", "agent": "qa-manual-engineer", "display": "qa-manual-engineer", "service": True}, actors)
 
     def srv_get(self, path):
         import urllib.request

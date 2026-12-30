@@ -19,7 +19,7 @@ and `cursor`, **except `/events`**, which takes `after` or `before` (event ids, 
 |---|---|---|---|---|
 | GET | `/api` | none | — | `{"versions": ["v1"]}` |
 | GET | `/api/v1/openapi.json` | none | — | OpenAPI 3.1 (TKT-77) |
-| GET | `/api/v1/meta` | none | `GET /meta` | `api_version`, `server_version`, `build`, enums; `ui` block is unstable (`ui.mcp`: how this install starts its MCP server, TKT-285) |
+| GET | `/api/v1/meta` | none | `GET /meta` | `api_version`, `server_version`, `build`, enums; `ui` block is unstable (`ui.mcp`: how this install starts its MCP server, TKT-285). Without credentials on an instance that requires accounts, `ui.photos` and `ui.status_labels` are empty (TKT-327) |
 | GET | `/api/v1/health` | none / read | `GET /health` | liveness and version; backup details need read |
 | **Projects** | | | | |
 | GET | `/api/v1/projects` | read | `GET /projects` | `?archived=true` includes archived ones; ordered by name, then key |
@@ -55,18 +55,23 @@ and `cursor`, **except `/events`**, which takes `after` or `before` (event ids, 
 | PATCH | `/api/v1/workflows/{id}` | admin | `PATCH /workflows/{id}` | `mapping` for removed statuses; the built-in one → `409 read_only` (today 403) |
 | DELETE | `/api/v1/workflows/{id}` | admin | `DELETE /workflows/{id}` | 204; in use → `409 in_use` |
 | **Events** | | | | |
-| GET | `/api/v1/events` | read | `GET /activity` (timestamps, 500 cap) | `after` / `before`+`order=desc`, `project`, `type`, `subject`, `actor`; `after=now` returns the head cursor. Event ids and cursors are `<epoch>.<seq>` and filter-independent. Responses carry `has_more`; a page may be short or empty while `has_more` is true (ADR-0009 E4). Another epoch, or a seq above the head, gives 410 `cursor_expired`. Events outlive deleted projects. |
+| GET | `/api/v1/events` | read | `GET /activity` (timestamps, 500 cap) | `after` / `before`+`order=desc`, `project`, `type`, `subject`, `actor`; `after=now` returns the head cursor. Event ids and cursors are `<epoch>.<seq>` and filter-independent. Responses carry `has_more`; a page may be short or empty while `has_more` is true (ADR-0009 E4). Another epoch, or a seq above the head, gives 410 `cursor_expired`. Events outlive deleted projects. The security events `account.*` (TKT-248: user created/updated, password reset/changed, token created/revoked, sessions revoked, login burst; subjects `user:<username>`, `token:<id>`, `address:<client address>`) are returned to the `admin` scope only; lower scopes get the feed without them and the same cursors. |
 | **Admin** | | | | |
-| GET | `/api/v1/tokens` | admin | — | TKT-84; never returns secrets |
+| GET | `/api/v1/tokens` | admin | — | TKT-84; never returns secrets. `user=NAME` (TKT-295): only that user's tokens; an unknown user → `400 validation_failed` |
 | POST | `/api/v1/tokens` | admin | — | `{name, scope, expires_at?, user?}`; the secret is shown once; 201. With `user` the token acts as that user, capped by the user's role (TKT-243) |
 | DELETE | `/api/v1/tokens/{id}` | admin | — | revoke; 204 |
 | POST | `/api/v1/session` | none | — | **new** (TKT-243, ADR-0017): sign in with `{username, password}`; 200 with the caller (as `GET /me`) and the session cookie (`HttpOnly; SameSite=Lax`, `Secure` + `__Host-` under an https public URL). The request must come from the board's own origin (`Sec-Fetch-Site: same-origin`, else an allowed `Origin`), or `403 origin_not_allowed`. A wrong name, a wrong password and a disabled user are the same `401`; repeated failures → `429 rate_limited` + `Retry-After`; no user account at all → `409 conflict` |
 | DELETE | `/api/v1/session` | none | — | sign out: the session ends on the server, the cookie is cleared; 204, also without a session |
 | GET | `/api/v1/me` | read | — | `{principal, scope, auth, user}`: who the request acts as (`auth`: `session`, `token` or `none`); `401` tells a browser app to show its login page |
 | POST | `/api/v1/me/password` | read | — | `{current_password, new_password}`; 204; every session of the user ends and the caller's is replaced; `409 conflict` when the caller is not a user |
+| GET | `/api/v1/me/tokens` | read | — | **new** (TKT-295): the caller's own tokens, as `GET /tokens` shows them; every role; `409 conflict` when the caller is not a user (a service token, token-free mode) |
+| POST | `/api/v1/me/tokens` | read | — | `{name, scope, expires_at?}`; 201 with the secret, shown once. `scope` at most the caller's role (`400 validation_failed`). **A login session only**: a token gets `403 session_required`. A name already on one of the caller's live tokens → `409 already_exists`; more than 20 live tokens (`LESTO_MAX_TOKENS_PER_USER`) → `409 conflict`; `expires_at` is required for a member or viewer and at most 366 days ahead (`400 validation_failed`, TKT-318); an admin may leave it out (never expires) or set it at most 3650 days ahead. Also deletes the caller's revoked and expired tokens beyond the newest 20 (TKT-326) |
+| DELETE | `/api/v1/me/tokens/{id}` | read | — | revoke one of the caller's own tokens, also the one in use; 204; another user's id → `404` |
+| DELETE | `/api/v1/me/sessions` | read | — | sign out everywhere else: the caller's other sessions end, this one stays; 204; a login session only (`403 session_required`) |
 | GET | `/api/v1/users` | admin | — | user accounts in the order added, disabled ones included; never a password hash |
 | POST | `/api/v1/users` | admin | — | `{username, password, role, display_name?, must_change_password?}`; 201 + `Location`; a one-time password by default; a name taken in any case, or by a service token → `409 already_exists` |
-| PATCH | `/api/v1/users/{username}` | admin | — | any of `display_name`, `role`, `disabled`, `password` (a reset); the username never changes (`username` in the body → `400`) and users are never deleted; the last active admin can't be disabled or demoted (`409 conflict`) |
+| PATCH | `/api/v1/users/{username}` | admin | — | any of `display_name`, `role`, `disabled`, `password` (a reset; with `revoke_tokens: true` the user's tokens are revoked in the same transaction, TKT-256); the username never changes (`username` in the body → `400`) and users are never deleted; the last active admin can't be disabled or demoted (`409 conflict`) |
+| DELETE | `/api/v1/users/{username}/sessions` | admin | — | **new** (TKT-295): sign a user out everywhere: all their sessions end; 204; their tokens stay |
 | GET | `/api/v1/people` | admin | — | **new** (TKT-231): notification recipients (project owners), in the order added; a person carries a Telegram chat id, so every people route is admin |
 | POST | `/api/v1/people` | admin | — | `{name, telegram_chat_id, aliases?, projects?}`; 201 + `Location`; a name that exists in any case → `409 already_exists`; an unknown project key → `400 validation_failed` |
 | PATCH | `/api/v1/people/{name}` | admin | — | any of `name`, `telegram_chat_id`, `enabled`, `aliases`, `projects` (lists replaced whole); `{name}` is one percent-encoded segment, matched without case |
@@ -93,7 +98,12 @@ and `cursor`, **except `/events`**, which takes `after` or `before` (event ids, 
    - comments take `actor`, not `author`
    - release `keys` becomes `tickets`
    - project workflow switch is `PUT`, not `POST`
-   - `created_by`, `author` and `actor` in responses become `{principal, agent}`
+   - `created_by`, `author` and `actor` in responses become `{principal, agent, display, service}`: `principal`
+     is who authenticated; `agent` is the name the client sent in `actor`, self-declared, never to be used to
+     identify anyone; `display` is the name to show (`bob via claude` for a person's agent, the person first;
+     the agent's name alone for a service token or on an instance without accounts, but `agents via alice` when
+     a service token names a user or another service token); `service` says the principal is a service token. In the
+     legacy responses the `author` and `actor` texts follow the same rule
    - `/activity` becomes `/events`
 3. **Removed from responses:**
    - internal ids (`id`, `project_id`, `parent_id`) on projects and tickets
@@ -132,6 +142,10 @@ All five were accepted as proposed; see ADR-0009 "Owner decisions".
 - **Writes.** POST/PATCH/PUT need `Content-Length` (else 411) and JSON (else 415).
   `Idempotency-Key` works on POST/PATCH and is ignored elsewhere.
 - **Responses.** Deletes → 204. Creates, releases included → 201 + `Location`.
+- **Rate limits** (TKT-111, ADR-0009 §10). Every route but `health` is counted: per token or signed-in
+  user (reads and writes apart) and per client address. Over a limit → `429 rate_limited` + `Retry-After`,
+  nothing done. Counted responses carry `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`.
+  Numbers and settings: [reference](reference.md#rate-limits-tkt-111).
 
 ## MCP and CLI
 

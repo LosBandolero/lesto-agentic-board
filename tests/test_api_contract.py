@@ -115,6 +115,7 @@ BODIES = {
     "createSession": {"username": "contract-admin", "password": ACCOUNT_PASSWORD},
     "changeMyPassword": {"current_password": ACCOUNT_PASSWORD, "new_password": ACCOUNT_PASSWORD + " (changed)"},
     "updateUser": {"display_name": "Changed by the contract tests", "actor": "kenji"},
+    "createMyToken": {"name": "contract-own", "scope": "admin", "expires_at": None, "actor": "kenji"},
 }
 
 # Valid bodies for the probes, which aim at resources that don't exist (NOPE, NOPE-1, id 999999), so the
@@ -143,7 +144,10 @@ PROBE_BODIES = {
     "changeMyPassword": {"current_password": "probe password 123", "new_password": "probe password 456"},
     "createUser": {"username": "local", "password": "probe password 123", "role": "viewer"},
     "updateUser": {},
+    # own tokens (TKT-295): a probe server has no user, so this is 409 and creates nothing
+    "createMyToken": {"name": "probe", "scope": "read"},
 }
+NEEDS_A_USER = {"revokeMyToken"}  # /me/tokens/{id} (TKT-295): 409 for a caller who is not a user, whatever the id
 MISSING = {"projects": "NOPE", "tickets": "NOPE-1", "workflows": "999999", "tokens": "999999",
            "releases": "nope%2F0", "people": "Nobody%20Here", "users": "nobody-here"}
 
@@ -612,10 +616,60 @@ class OperationWalk(V1Case):
         c("createToken", "/api/v1/tokens", 201, {"name": "walk", "scope": "read", "user": "contract-admin"},
           headers=s)
         c("listTokens", "/api/v1/tokens", 200, headers=s)
+        self.walk_own_tokens(s, site)
         out = c("deleteSession", "/api/v1/session", 204, headers=s)
         self.assertIn("Max-Age=0", out.headers["Set-Cookie"])
         self.assertError(self.call_op("getMe", headers=s), 401, "unauthenticated", "signed out")
         c("deleteSession", "/api/v1/session", 204)
+
+    def walk_own_tokens(self, s, site):
+        """Own tokens and sessions (TKT-295), as the signed-in contract-admin (session headers `s`)."""
+        c = self.expect
+        r = self.call_op("createMyToken", body={**BODIES["createMyToken"], "expires_at": "2000-01-01T00:00:00Z"},
+                         headers=s)
+        self.assertError(r, 400, "validation_failed", "an expiry in the past")
+        self.assertMatchesSpec("post", "/api/v1/me/tokens", r)
+        own = c("createMyToken", "/api/v1/me/tokens", 201, BODIES["createMyToken"], headers=s)
+        self.assertEqual(own.headers["Location"], f"/api/v1/me/tokens/{own.body['id']}")
+        self.assertEqual((own.body["user"], own.body["scope"]), ("contract-admin", "admin"))
+        r = self.call_op("createMyToken", body=BODIES["createMyToken"], headers=s)
+        self.assertError(r, 409, "already_exists", "the same name twice")
+        self.assertMatchesSpec("post", "/api/v1/me/tokens", r)
+        bearer = {"Authorization": f"Bearer {own.body['secret']}"}
+        r = self.call_op("createMyToken", body={**BODIES["createMyToken"], "name": "by a token"}, headers=bearer)
+        self.assertError(r, 403, "session_required", "a token can't create a token")
+        self.assertMatchesSpec("post", "/api/v1/me/tokens", r)
+        r = self.call_op("endMyOtherSessions", headers=bearer)
+        self.assertError(r, 403, "session_required", "a token has no session to keep")
+        self.assertMatchesSpec("delete", "/api/v1/me/sessions", r)
+        mine = c("listMyTokens", "/api/v1/me/tokens", 200, headers=bearer).body["items"]
+        self.assertEqual([t["name"] for t in mine], ["walk", "contract-own"])
+        self.assertNotIn(own.body["secret"], json.dumps(mine))
+        listed = c("listTokens", "/api/v1/tokens?user=Contract-Admin", 200, headers=s).body["items"]
+        self.assertEqual(listed, mine)
+        r = self.call_op("listTokens", "/api/v1/tokens?user=nobody-here", headers=s)
+        self.assertError(r, 400, "validation_failed", "tokens of an unknown user")
+        self.assertMatchesSpec("get", "/api/v1/tokens", r)
+        other = c("createSession", "/api/v1/session", 200,
+                  {**BODIES["createSession"], "password": BODIES["changeMyPassword"]["new_password"]}, headers=site)
+        other = {"Cookie": other.headers["Set-Cookie"].split(";", 1)[0]}
+        c("getMe", "/api/v1/me", 200, headers=other)
+        c("endMyOtherSessions", "/api/v1/me/sessions", 204, headers=s)
+        self.assertError(self.call_op("getMe", headers=other), 401, "unauthenticated", "the other session ended")
+        c("getMe", "/api/v1/me", 200, headers=s)
+        c("revokeMyToken", f"/api/v1/me/tokens/{own.body['id']}", 204, headers=bearer)
+        self.assertError(self.call_op("getMe", headers=bearer), 401, "unauthenticated", "revoked by itself")
+        r = self.call_op("revokeMyToken", f"/api/v1/me/tokens/{own.body['id']}", headers=s)
+        self.assertError(r, 404, "not_found", "already revoked")
+        self.assertMatchesSpec("delete", "/api/v1/me/tokens/{id}", r)
+        r = self.call_op("endUserSessions", "/api/v1/users/nobody-here/sessions", headers=s)
+        self.assertError(r, 404, "not_found", "sessions of an unknown user")
+        self.assertMatchesSpec("delete", "/api/v1/users/{username}/sessions", r)
+        c("endUserSessions", "/api/v1/users/contract-admin/sessions", 204, headers=s)
+        self.assertError(self.call_op("getMe", headers=s), 401, "unauthenticated", "signed out everywhere")
+        again = c("createSession", "/api/v1/session", 200,
+                  {**BODIES["createSession"], "password": BODIES["changeMyPassword"]["new_password"]}, headers=site)
+        s["Cookie"] = again.headers["Set-Cookie"].split(";", 1)[0]
 
     def check_every_event(self):
         """Each event on the feed against the spec, and its data against x-event-types (TKT-108, Rafael's note:
@@ -683,7 +737,10 @@ class OperationProbes(V1Case):
         for op_id, method, template, op in self.each(lambda m, t, o: "{" in t):
             with self.subTest(op=op_id):
                 r = self.api.call(method, concrete(template), PROBE_BODIES.get(op_id))
-                self.assertError(r, 404, "not_found", op_id)
+                if op_id in NEEDS_A_USER:  # a probe is the local admin, not a user: refused before any lookup
+                    self.assertError(r, 409, "conflict", op_id)
+                else:
+                    self.assertError(r, 404, "not_found", op_id)
                 self.assertMatchesSpec(method, template, r)
 
     def test_unknown_path_is_404(self):
@@ -973,6 +1030,9 @@ class GoldenBehaviour(V1Case):
 
 class Scopes(V1Case):
     """ADR-0009 §4 and A.1 steps 6-7: the scope matrix and the auth checks. Needs tokens (TKT-84)."""
+    # The matrix sends every write operation with one token in a few seconds, which passes the default write
+    # burst of 30 on a fast machine (TKT-111): the scope answers are tested here, the limits in test_ratelimit.
+    extra_env = {"LESTO_RATE_READ": "0", "LESTO_RATE_WRITE": "0"}
 
     @classmethod
     def setUpClass(cls):

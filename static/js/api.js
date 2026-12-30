@@ -83,10 +83,29 @@ async function apiAll(path) {
   return out;
 }
 
-/** Who did something, as text: the agent the client named (an agent's name; the board sends "web" only on an
- * instance without accounts), else the principal (a signed-in user's username, a token's name, `local` in
- * token-free mode). '' when neither. @param {import('../../types/api').Attribution | null | undefined} a */
-function actorName(a) { return (a && (a.agent || a.principal)) || ''; }
+/** Who did something (TKT-320), read from an attribution in ONE place for the whole page:
+ * - `label`, the name to show: the server's `display`. A person's agent reads "bob via claude" (the signed-in user
+ *   first); a service token's agent reads as the agent alone ("backend-developer"), as on a board without accounts,
+ *   unless it names a user or another token ("agents via alice"). Always through esc().
+ * - `account`: is the row drawn by its principal? Yes for a person, for a service token that names nobody, and
+ *   for one whose claim was not shown alone. Then nothing is guessed from the agent name or the comment's text.
+ *   No for a board without accounts (principal `local` or none) and for a service token's agent: there the agent's
+ *   name picks the face and the person, as always.
+ * - `key`, who it is for filters, grouping and "my own change": the principal when `account`, else the agent.
+ * - `token`: the service token's name when the principal is one ('' otherwise), for the token mark. It comes from
+ *   `principal` and `service`, which the server sets from the principal alone: no claim can add or remove it.
+ * @param {import('../../types/api').Attribution | null | undefined} a @returns {import('../../types/ui').Actor} */
+function actorOf(a) {
+  const principal = a?.principal || '', agent = a?.agent || '', real = !!principal && principal !== 'local';
+  const label = a?.display || agent || principal, service = real && a?.service === true;
+  // the server showed the service token's claim alone: neither just the token nor "<token> via <claim>"
+  const byClaim = service && !!agent && label !== principal && !label.startsWith(principal + ' via ');
+  const account = real && !byClaim;
+  return { key: account ? principal : (agent || principal), label, account, token: service ? principal : '' };
+}
+/** Who did something, as text to show (actorOf().label); '' when nobody is named.
+ * @param {import('../../types/api').Attribution | null | undefined} a */
+function actorName(a) { return actorOf(a).label; }
 
 /** The projects for the sidebar; archived ones too with `withArchived` (TKT-161). @param {boolean} [withArchived]
  * @returns {Promise<Project[]>} */
@@ -137,7 +156,8 @@ function healthBanner(h) {
   if (!h) return '<div><b>⚠ Backup:</b> Lesto server is not reachable.</div>';
   // "no login" is only true without accounts: a signed-in page is proof that there is one (TKT-245)
   const lines = h.exposed && state.me?.auth !== 'session' ? ['<div><b>⚠ Exposed:</b> This board has no login and is reachable from your network.</div>'] : [];
-  return lines.concat(databaseWarnings(h.database).map(w => `<div><b>⚠ Database:</b> ${esc(w)}</div>`),
+  return lines.concat((h.warnings || []).map(w => `<div><b>⚠ Setup:</b> ${esc(w)}</div>`),
+    databaseWarnings(h.database).map(w => `<div><b>⚠ Database:</b> ${esc(w)}</div>`),
     (h.backups?.warnings || []).map(w => `<div><b>⚠ Backup:</b> ${esc(w)}</div>`)).join('');
 }
 // TKT-122 (ADR-0010 §4, §6): health's database state in words. While the database can't be reached the schema is
@@ -234,7 +254,7 @@ async function reloadWhenSettled() {
 }
 
 export {
-  api, apiAll, ApiFailure, newIdempotencyKey, errorText, actorName, listProjects, loadBoardView, getTicketDetail, loadMeta, loadHealth, healthBanner,
+  api, apiAll, ApiFailure, newIdempotencyKey, errorText, actorOf, actorName, listProjects, loadBoardView, getTicketDetail, loadMeta, loadHealth, healthBanner,
   databaseWarnings, versionText, quietMoment, noteVersion, maybeUpdate, UPDATE_SETTLE_MS, getProject, BASE, PAGE,
   LOGIN_PAGE, safeHash, loginUrl, boardUrl, toLogin,
 };

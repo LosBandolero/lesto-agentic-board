@@ -79,6 +79,7 @@ class Store:
         # (the server's lease check) is called for each. SQLite keeps exactly its own mapping (StoreBusy).
         self.server_db = engine.dialect.name != "sqlite"
         self.on_unavailable = None
+        self._open = threading.local()  # .stack: the transactions this thread has open, innermost last (current)
 
     @classmethod
     def sqlite(cls, path, write_lock=None):
@@ -101,7 +102,8 @@ class Store:
     @contextmanager
     def read(self, ctx=None):
         with self._transaction(write=False) as conn:
-            yield Tx(conn, ctx or SYSTEM)
+            with self._current(Tx(conn, ctx or SYSTEM)) as tx:
+                yield tx
 
     @contextmanager
     def write(self, ctx, on_commit=None):
@@ -110,9 +112,26 @@ class Store:
         on_commit() runs after a successful COMMIT, still under the lock (the server marks the DB dirty there)."""
         with self.write_lock:
             with self._transaction(write=True) as conn:
-                yield Tx(conn, ctx)
+                with self._current(Tx(conn, ctx)) as tx:
+                    yield tx
             if on_commit is not None:
                 on_commit()
+
+    @contextmanager
+    def _current(self, tx):
+        stack = self._open.__dict__.setdefault("stack", [])
+        stack.append(tx)
+        try:
+            yield tx
+        finally:
+            stack.pop()
+
+    def current(self):
+        """The transaction this thread has open through read() or write() (the innermost one), or None. For code
+        that answers inside a request's transaction but is not handed it (TKT-320: who is shown): it reads in that
+        transaction instead of taking a second connection."""
+        stack = getattr(self._open, "stack", None)
+        return stack[-1] if stack else None
 
     @contextmanager
     def locked(self):

@@ -4,7 +4,7 @@
     "title": "Lesto API",
     "version": "1.0",
     "summary": "The public HTTP API, v1 (preview until the public launch release).",
-    "description": "Design: docs/adr/0009-public-api-v1.md (ADR-0009). Guide: docs/integration-guide.md. Compatibility: docs/api/deprecation-policy.md; changes: docs/api/CHANGELOG.md.\n\n**Conventions.** JSON only, UTF-8, `snake_case`; every response body is an object. Every list is `{items, next_cursor}` with `limit` (1-200, default 50) and `cursor`; the change feed adds `has_more`. Unknown query parameters are `400 unknown_parameter`; unknown body fields are ignored. Writes need `Content-Length` and `Content-Type: application/json`. Deletes are `204`, creates `201` + `Location`. Every response carries `API-Version` and `Request-Id`. A wrong method on a known path is `405 method_not_allowed` with `Allow`; an unknown path is `404 not_found`, even without a token.\n\n**Schemas.** A restricted JSON Schema subset (ADR-0009 A.6): no `oneOf`/`anyOf`/`allOf`. `x-open-enum: true` marks enums that may gain values; `x-unstable: true` marks parts outside the compatibility promise. Object schemas leave `additionalProperties` unset: clients must ignore unknown fields, while the contract tests treat undocumented response fields as errors (strict mode). Maps set `additionalProperties` to their value schema.\n\n**Operations.** `x-scope` is the scope each operation needs (`none`, `read`, `write`, `admin`); `x-admin-fields` lists body fields that need `admin`. `x-error-codes` maps each error status of an operation to the codes it can return there; the shared responses list every code of their status.\n\n**Deprecation.** A deprecated operation or parameter is marked `deprecated: true` and its responses carry `Deprecation` (RFC 9745, `@<unix seconds>`), `Sunset` (RFC 8594) once dated, and `Link; rel=\"deprecation\"`. The unversioned legacy `/api/...` routes are not part of this document; they send the same headers plus `Link; rel=\"successor-version\"` until they are removed (`x-legacy`).\n\n**Later versions** (not in this document; additive): `If-Match`/`ETag`/`304`, general rate limits (`429 rate_limited` + `Retry-After` exists for failed logins only), webhooks, long-polling, comment edit and delete, `/projects/{key}/people`, `/projects/{key}/releases/{name}`, import and audit.",
+    "description": "Design: docs/adr/0009-public-api-v1.md (ADR-0009). Guide: docs/integration-guide.md. Compatibility: docs/api/deprecation-policy.md; changes: docs/api/CHANGELOG.md.\n\n**Conventions.** JSON only, UTF-8, `snake_case`; every response body is an object. Every list is `{items, next_cursor}` with `limit` (1-200, default 50) and `cursor`; the change feed adds `has_more`. Unknown query parameters are `400 unknown_parameter`; unknown body fields are ignored. Writes need `Content-Length` and `Content-Type: application/json`. Deletes are `204`, creates `201` + `Location`. Every response carries `API-Version` and `Request-Id`. `HEAD` is answered wherever this document has a `get`, and is not listed per path: the status and headers of that `GET`, `Content-Length` included, without the body, counted as a read like it; on a path without a `get` it is that `405`. A wrong method on a known path is `405 method_not_allowed` with `Allow`; an unknown path is `404 not_found`, even without a token.\n\n**Schemas.** A restricted JSON Schema subset (ADR-0009 A.6): no `oneOf`/`anyOf`/`allOf`. `x-open-enum: true` marks enums that may gain values; `x-unstable: true` marks parts outside the compatibility promise. Object schemas leave `additionalProperties` unset: clients must ignore unknown fields, while the contract tests treat undocumented response fields as errors (strict mode). Maps set `additionalProperties` to their value schema.\n\n**Operations.** `x-scope` is the scope each operation needs (`none`, `read`, `write`, `admin`); `x-admin-fields` lists body fields that need `admin`. `x-error-codes` maps each error status of an operation to the codes it can return there; the shared responses list every code of their status.\n\n**Deprecation.** A deprecated operation or parameter is marked `deprecated: true` and its responses carry `Deprecation` (RFC 9745, `@<unix seconds>`), `Sunset` (RFC 8594) once dated, and `Link; rel=\"deprecation\"`. The unversioned legacy `/api/...` routes are not part of this document; they send the same headers plus `Link; rel=\"successor-version\"` until they are removed (`x-legacy`).\n\n**Rate limits.** Every operation but `getHealth` is counted: per token or signed-in user, reads (`GET`, `HEAD`) and writes apart, and per client address. Over a limit the answer is `429 rate_limited` with `Retry-After` (whole seconds); nothing was done, so the same request can be sent again after the wait. Every counted response carries `RateLimit-Limit` (requests a minute), `RateLimit-Remaining` and `RateLimit-Reset` (seconds until the bucket is full). The server's operator sets the numbers; a token-free server on loopback does not limit its local caller.\n\n**Later versions** (not in this document; additive): `If-Match`/`ETag`/`304`, webhooks, long-polling, comment edit and delete, `/projects/{key}/people`, `/projects/{key}/releases/{name}`, import and audit.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -86,6 +86,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -103,6 +106,9 @@
           "403": [
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -150,6 +156,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -167,6 +176,9 @@
           "403": [
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -215,6 +227,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -232,6 +247,9 @@
           "403": [
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -369,6 +387,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -389,6 +410,9 @@
             "insufficient_scope",
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -477,6 +501,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -511,6 +538,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -573,6 +603,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -595,6 +628,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -686,6 +722,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -722,6 +761,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -778,6 +820,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -800,6 +845,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -874,6 +922,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -896,6 +947,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -980,6 +1034,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1017,6 +1074,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1201,6 +1261,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1224,6 +1287,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1315,6 +1381,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1352,6 +1421,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1413,6 +1485,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1435,6 +1510,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1523,6 +1601,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1560,6 +1641,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1616,6 +1700,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1638,6 +1725,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1706,6 +1796,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1729,6 +1822,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1820,6 +1916,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1856,6 +1955,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -1924,6 +2026,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -1947,6 +2052,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2015,6 +2123,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2038,6 +2149,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2128,6 +2242,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2164,6 +2281,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2232,6 +2352,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2255,6 +2378,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2367,6 +2493,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2405,6 +2534,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2469,6 +2601,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2494,6 +2629,9 @@
           ],
           "409": [
             "in_use"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2569,6 +2707,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2592,6 +2733,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2677,6 +2821,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2711,6 +2858,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2772,6 +2922,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2794,6 +2947,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2882,6 +3038,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -2921,6 +3080,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -2980,6 +3142,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3007,6 +3172,9 @@
             "read_only",
             "in_use"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -3023,7 +3191,7 @@
           "Events"
         ],
         "summary": "The change feed",
-        "description": "Oldest first from `after`; `after=now` returns no items and the head cursor. Newest first with `order=desc` and optional `before` (default: the head). Other combinations are `400 validation_failed`. Cursors are event ids and filter-independent; there is no `cursor` parameter (E7). Loop while `has_more` is true. Events outlive deleted projects.",
+        "description": "Oldest first from `after`; `after=now` returns no items and the head cursor. Newest first with `order=desc` and optional `before` (default: the head). Other combinations are `400 validation_failed`. Cursors are event ids and filter-independent; there is no `cursor` parameter (E7). Loop while `has_more` is true. Events outlive deleted projects. Security events (`account.*`: users, passwords, tokens, sessions, bursts of failed logins) are returned only to the `admin` scope; with a lower scope the feed leaves them out, whatever the filters, and every cursor stays valid (a page may then be short).",
         "x-scope": "read",
         "security": [
           {
@@ -3089,7 +3257,7 @@
             "name": "subject",
             "in": "query",
             "required": false,
-            "description": "`<subject type>:<key>`, e.g. `ticket:TKT-12` (its comments included), `release:TKT/v0.2`, `label:TKT/ui` (E8).",
+            "description": "`<subject type>:<key>`, e.g. `ticket:TKT-12` (its comments included), `release:TKT/v0.2`, `label:TKT/ui` (E8). With the admin scope also `user:<username>`, `token:<id>` and `address:<client address>`.",
             "schema": {
               "type": "string",
               "pattern": "^[a-z_]+:.+$"
@@ -3140,6 +3308,9 @@
           "410": {
             "$ref": "#/components/responses/CursorExpired"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3164,6 +3335,9 @@
           "410": [
             "cursor_expired"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -3180,7 +3354,7 @@
           "Admin"
         ],
         "summary": "List tokens",
-        "description": "By id. Never returns secrets.",
+        "description": "By id. Never returns secrets. With `user`, only that user's tokens (an unknown username is `400 validation_failed`, field `user`). A user's revoked and expired tokens beyond that user's newest 20 are deleted when the user creates a token with `POST /me/tokens`, and are then no longer listed; the `account.token_created` and `account.token_revoked` events keep their id, name, scope and user. Service tokens are never deleted.",
         "x-scope": "admin",
         "security": [
           {
@@ -3190,6 +3364,16 @@
           }
         ],
         "parameters": [
+          {
+            "name": "user",
+            "in": "query",
+            "required": false,
+            "description": "A username, matched without regard to case: only this user's tokens.",
+            "schema": {
+              "type": "string",
+              "maxLength": 60
+            }
+          },
           {
             "$ref": "#/components/parameters/limit"
           },
@@ -3225,6 +3409,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3246,6 +3433,9 @@
             "host_not_allowed",
             "origin_not_allowed"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -3260,7 +3450,7 @@
           "Admin"
         ],
         "summary": "Create a token",
-        "description": "The secret is in this response only. `expires_at` in the past is `400 validation_failed`. With `user`, the token acts as that user, capped by the user's role on every request; without, it is a service token and its `name` may not be a username (`400 validation_failed`). An `Idempotency-Key` is format-checked and otherwise ignored: a retry makes a second token.",
+        "description": "The secret is in this response only. `expires_at` in the past is `400 validation_failed`. With `user`, the token acts as that user, capped by the user's role on every request; without, it is a service token and its `name` may not be a username or a reserved name (`local`, `web`, `system`, `anonymous`, in any case; `400 validation_failed` on `name`). `local` is refused with `user` too. Creating a token also deletes the caller's revoked and expired tokens beyond the newest 20 of them, in the same transaction; revoked and expired tokens never count toward the limit and never cause a refusal. An `Idempotency-Key` is format-checked and otherwise ignored: a retry makes a second token.",
         "x-scope": "admin",
         "security": [
           {
@@ -3330,6 +3520,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3363,6 +3556,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3421,6 +3617,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3443,6 +3642,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3505,6 +3707,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3525,6 +3730,9 @@
             "insufficient_scope",
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3607,6 +3815,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3640,6 +3851,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3694,6 +3908,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3712,6 +3929,9 @@
             "insufficient_scope",
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3774,6 +3994,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3794,6 +4017,9 @@
             "insufficient_scope",
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -3879,6 +4105,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -3913,6 +4142,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4003,6 +4235,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4040,6 +4275,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4096,6 +4334,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4118,6 +4359,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4186,6 +4430,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4209,6 +4456,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4299,6 +4549,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4335,6 +4588,9 @@
           ],
           "415": [
             "unsupported_media_type"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4403,6 +4659,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4426,6 +4685,9 @@
           ],
           "404": [
             "not_found"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4505,6 +4767,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4539,6 +4804,9 @@
           "415": [
             "unsupported_media_type"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -4555,7 +4823,7 @@
           "Accounts"
         ],
         "summary": "Sign in",
-        "description": "Checks a username and password and starts a session: `200` with the caller as `GET /me` shows it, and the session cookie (`Set-Cookie`). Opaque, `HttpOnly; SameSite=Lax; Path=/`; `Secure` with the `__Host-` name prefix when the server's public URL is `https`. Clients send it back as it is and never read it. A login must come from the board's own origin, like a write that rides on the cookie: `Sec-Fetch-Site: same-origin` where the browser sends that header, else an allowed `Origin`; otherwise `403 origin_not_allowed` (a script that signs in sends `Origin` with the server's own address). A wrong username, a wrong password and a disabled user are the same `401 unauthenticated`. Failures are counted per username and per client address; after several, `429 rate_limited` with `Retry-After`. A server without any user account answers `409 conflict`: the first admin is created at the server's terminal (`user add NAME --admin --local`), never over the network. Sessions end after 14 idle days or 90 days in all (both server settings), at logout, at a password change, and when the user is disabled. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
+        "description": "Checks a username and password and starts a session: `200` with the caller as `GET /me` shows it, and the session cookie (`Set-Cookie`). Opaque, `HttpOnly; SameSite=Lax; Path=/`; `Secure` with the `__Host-` name prefix when the server's public URL is `https`. Clients send it back as it is and never read it. A login must come from the board's own origin, like a write that rides on the cookie: `Sec-Fetch-Site: same-origin` where the browser sends that header, else an allowed `Origin`; otherwise `403 origin_not_allowed` (a script that signs in sends `Origin` with the server's own address). A wrong username, a wrong password and a disabled user are the same `401 unauthenticated`. Failures are counted per username and client address together (5 in 15 minutes), per client address (20) and, from all addresses, per username (more than 10 in 60 seconds: a wait of at most 10 seconds, skipped by a browser that holds the device cookie for that username); then `429 rate_limited` with `Retry-After`, the same for a username that exists and one that doesn't. A successful login also sets the device cookie (a second `Set-Cookie`, after the session cookie): `HttpOnly`, kept for 400 days; it is not a credential, and a script may ignore it. A server without any user account answers `409 conflict`: the first admin is created at the server's terminal (`user add NAME --admin --local`), never over the network. Sessions end after 14 idle days or 90 days in all (both server settings), at logout, at a password change, and when the user is disabled. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
         "x-scope": "none",
         "security": [],
         "parameters": [
@@ -4696,6 +4964,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4713,6 +4984,9 @@
           "403": [
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -4767,6 +5041,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4786,6 +5063,9 @@
             "host_not_allowed",
             "origin_not_allowed"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -4802,7 +5082,7 @@
           "Accounts"
         ],
         "summary": "Change your own password",
-        "description": "Needs the current password. Every session of the user ends; a caller with a session gets a new session cookie in this response (`Set-Cookie`). A wrong `current_password` is `400 validation_failed` and counts towards `429 rate_limited`. `409 conflict` when the request is not made as a user (a service token, token-free mode). This is the one write a session with a one-time password may make. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
+        "description": "Needs the current password. Every session of the user ends; a caller with a session gets a new session cookie in this response (`Set-Cookie`). A wrong `current_password` is `400 validation_failed` and counts towards `429 rate_limited`, like a failed login for that username from the caller's address. `409 conflict` when the request is not made as a user (a service token, token-free mode). This is the one write a session with a one-time password may make. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
         "x-scope": "read",
         "security": [
           {
@@ -4908,6 +5188,378 @@
         }
       }
     },
+    "/api/v1/me/tokens": {
+      "get": {
+        "operationId": "listMyTokens",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "List your own tokens",
+        "description": "The tokens of the user this request acts as, by id, in the shape of `GET /tokens`. Never returns secrets. Live tokens and the user's most recent revoked or expired ones: when a user creates a token, their revoked and expired tokens beyond the newest 20 are deleted and no longer listed (their `account.token_created` and `account.token_revoked` events stay). Open to every role, with a session or with one of the user's tokens. `409 conflict` when the request is not made as a user (a service token, token-free mode).",
+        "x-scope": "read",
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/limit"
+          },
+          {
+            "$ref": "#/components/parameters/cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of tokens.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Request-Id": {
+                "$ref": "#/components/headers/Request-Id"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "invalid_cursor",
+            "unknown_parameter",
+            "validation_failed"
+          ],
+          "401": [
+            "unauthenticated"
+          ],
+          "403": [
+            "insufficient_scope",
+            "host_not_allowed",
+            "origin_not_allowed"
+          ],
+          "409": [
+            "conflict"
+          ],
+          "500": [
+            "internal_error"
+          ],
+          "503": [
+            "unavailable"
+          ]
+        }
+      },
+      "post": {
+        "operationId": "createMyToken",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Create a token of your own",
+        "description": "A token that acts as the caller. The secret is in this response only. Open to every role, but `scope` may not exceed the scope of the caller's role (`viewer` read, `member` write, `admin` admin), else `400 validation_failed` on `scope`. **Only a login session may create a token**: a request made with a token gets `403 session_required`, so a stolen token can't make more tokens. A session with a one-time password gets `403 insufficient_scope` until the password is changed. `expires_at` must be in the future. It goes by the caller's role: a `member` or `viewer` must send it, at most 366 days ahead, else `400 validation_failed` on `expires_at` (detail code `required` when it is missing or null, `invalid_value` when it is too far ahead); an `admin` may send one at most 3650 days ahead, or leave it out for a token that never expires. `409 already_exists` when the caller already has a live (not revoked, not expired) token of that name, compared without regard to case; `409 conflict` at the server's limit of live tokens per user (`MAX_TOKENS_PER_USER`, 20 unless the server says otherwise), and when the request is not made as a user (a service token, token-free mode). An `Idempotency-Key` is format-checked and otherwise ignored: a retry makes a second token.",
+        "x-scope": "read",
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MyTokenCreate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Request-Id": {
+                "$ref": "#/components/headers/Request-Id"
+              },
+              "Location": {
+                "$ref": "#/components/headers/Location"
+              },
+              "Idempotent-Replayed": {
+                "$ref": "#/components/headers/Idempotent-Replayed"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TokenCreated"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "411": {
+            "$ref": "#/components/responses/LengthRequired"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "415": {
+            "$ref": "#/components/responses/UnsupportedMediaType"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "unknown_parameter",
+            "validation_failed",
+            "bad_request",
+            "invalid_json"
+          ],
+          "401": [
+            "unauthenticated"
+          ],
+          "403": [
+            "insufficient_scope",
+            "host_not_allowed",
+            "origin_not_allowed",
+            "session_required"
+          ],
+          "409": [
+            "conflict",
+            "already_exists"
+          ],
+          "411": [
+            "length_required"
+          ],
+          "413": [
+            "payload_too_large"
+          ],
+          "415": [
+            "unsupported_media_type"
+          ],
+          "500": [
+            "internal_error"
+          ],
+          "503": [
+            "unavailable"
+          ]
+        }
+      }
+    },
+    "/api/v1/me/tokens/{id}": {
+      "delete": {
+        "operationId": "revokeMyToken",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Revoke a token of your own",
+        "description": "Effective on the next request. Open to every role, with a session or a token, also for the token the request itself came with. A token of another user is `404 not_found`, like an id that doesn't exist, a token already revoked or one since deleted. `409 conflict` when the request is not made as a user (a service token, token-free mode).",
+        "x-scope": "read",
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/tokenId"
+          },
+          {
+            "$ref": "#/components/parameters/actorQuery"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Request-Id": {
+                "$ref": "#/components/headers/Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "unknown_parameter",
+            "validation_failed"
+          ],
+          "401": [
+            "unauthenticated"
+          ],
+          "403": [
+            "insufficient_scope",
+            "host_not_allowed",
+            "origin_not_allowed"
+          ],
+          "404": [
+            "not_found"
+          ],
+          "409": [
+            "conflict"
+          ],
+          "500": [
+            "internal_error"
+          ],
+          "503": [
+            "unavailable"
+          ]
+        }
+      }
+    },
+    "/api/v1/me/sessions": {
+      "delete": {
+        "operationId": "endMyOtherSessions",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Sign out everywhere else",
+        "description": "Ends every other login session of the caller; the session this request came with stays. Tokens are not touched. Needs a login session: a request made with a token gets `403 session_required`. `409 conflict` when the request is not made as a user (a service token, token-free mode).",
+        "x-scope": "read",
+        "security": [
+          {
+            "bearer": [
+              "read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/actorQuery"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Ended.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Request-Id": {
+                "$ref": "#/components/headers/Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "unknown_parameter",
+            "validation_failed"
+          ],
+          "401": [
+            "unauthenticated"
+          ],
+          "403": [
+            "insufficient_scope",
+            "host_not_allowed",
+            "origin_not_allowed",
+            "session_required"
+          ],
+          "409": [
+            "conflict"
+          ],
+          "500": [
+            "internal_error"
+          ],
+          "503": [
+            "unavailable"
+          ]
+        }
+      }
+    },
     "/api/v1/users": {
       "get": {
         "operationId": "listUsers",
@@ -4960,6 +5612,9 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -4980,6 +5635,9 @@
             "insufficient_scope",
             "host_not_allowed",
             "origin_not_allowed"
+          ],
+          "429": [
+            "rate_limited"
           ],
           "500": [
             "internal_error"
@@ -5065,6 +5723,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -5099,6 +5760,9 @@
           "415": [
             "unsupported_media_type"
           ],
+          "429": [
+            "rate_limited"
+          ],
           "500": [
             "internal_error"
           ],
@@ -5115,7 +5779,7 @@
           "Accounts"
         ],
         "summary": "Change a user",
-        "description": "Any of `display_name`, `role`, `disabled` and `password` (a reset; a one-time password unless `must_change_password` is false). The username never changes (a `username` in the body is `400 validation_failed`) and a user is never deleted, only disabled. A role change applies to the user's next request, sessions and tokens alike. Disabling or demoting the last active admin is `409 conflict`. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
+        "description": "Any of `display_name`, `role`, `disabled` and `password` (a reset; a one-time password unless `must_change_password` is false). A reset ends the user's sessions; with `revoke_tokens: true` it also revokes all of the user's tokens in the same transaction (service tokens and other users' tokens are not touched), and `revoke_tokens` without `password` is `400 validation_failed`. The username never changes (a `username` in the body is `400 validation_failed`) and a user is never deleted, only disabled. A role change applies to the user's next request, sessions and tokens alike. Disabling or demoting the last active admin is `409 conflict`. An `Idempotency-Key` is format-checked and otherwise ignored here: the request holds a password, and nothing derived from it is stored.",
         "x-scope": "admin",
         "security": [
           {
@@ -5188,6 +5852,9 @@
           "415": {
             "$ref": "#/components/responses/UnsupportedMediaType"
           },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
           "500": {
             "$ref": "#/components/responses/InternalError"
           },
@@ -5225,6 +5892,89 @@
           "415": [
             "unsupported_media_type"
           ],
+          "429": [
+            "rate_limited"
+          ],
+          "500": [
+            "internal_error"
+          ],
+          "503": [
+            "unavailable"
+          ]
+        }
+      }
+    },
+    "/api/v1/users/{username}/sessions": {
+      "delete": {
+        "operationId": "endUserSessions",
+        "tags": [
+          "Accounts"
+        ],
+        "summary": "Sign a user out everywhere",
+        "description": "Ends every login session of this user, effective on their next request (the admin's own sessions too, when the admin names themselves). The user's tokens are not touched: revoke those with `DELETE /tokens/{id}`, or disable the user to stop sessions and tokens at once.",
+        "x-scope": "admin",
+        "security": [
+          {
+            "bearer": [
+              "admin"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/username"
+          },
+          {
+            "$ref": "#/components/parameters/actorQuery"
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Ended.",
+            "headers": {
+              "API-Version": {
+                "$ref": "#/components/headers/API-Version"
+              },
+              "Request-Id": {
+                "$ref": "#/components/headers/Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-error-codes": {
+          "400": [
+            "unknown_parameter",
+            "validation_failed"
+          ],
+          "401": [
+            "unauthenticated"
+          ],
+          "403": [
+            "insufficient_scope",
+            "host_not_allowed",
+            "origin_not_allowed"
+          ],
+          "404": [
+            "not_found"
+          ],
           "500": [
             "internal_error"
           ],
@@ -5252,14 +6002,25 @@
               "string",
               "null"
             ],
-            "description": "The agent or job acting through the principal, as sent in `actor`. Null when none was given."
+            "description": "The agent or job acting through the principal, as sent in `actor`. Null when none was given. Self-declared: any client may send any text, so never use it to identify who acted."
+          },
+          "display": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name to show a reader, made by the server when it answers (never stored, so the rule can change). No principal, or the principal `local`: the agent (`local` itself when no agent was given). No agent, or the agent is the principal's own name: the principal. The principal is a user (a login or that user's own token): `<user> via <agent>`, the person first. The principal is a service token: the agent alone, unless the agent is the name of a user or of another service token, then `<token> via <agent>`. Null when both parts are null. Line breaks and invisible characters of the agent are not carried into it."
+          },
+          "service": {
+            "type": "boolean",
+            "description": "True when the principal is a service token (a token that belongs to no user), whatever agent it names; false for a user, for `local` and for rows without a principal. Made by the server from the principal alone, never from `agent`. A client that shows `display` can mark such a name as acting through the token named in `principal`."
           }
         },
         "required": [
           "principal",
           "agent"
         ],
-        "description": "Who did something. Either part may be null. Client-sent `actor` never overrides the principal.",
+        "description": "Who did something. Either part may be null. Client-sent `actor` never overrides the principal: `principal` is authenticated, `agent` is a label the client chose. Show `display`.",
         "additionalProperties": false
       },
       "Backup": {
@@ -5560,6 +6321,7 @@
           "insufficient_scope",
           "host_not_allowed",
           "origin_not_allowed",
+          "session_required",
           "not_found",
           "method_not_allowed",
           "conflict",
@@ -5800,6 +6562,82 @@
               "tickets"
             ],
             "description": "A label was renamed, merged (`to` already existed) or removed (`to` is null). Subject key `KEY/<old label>`. No per-ticket events."
+          },
+          "account.user_created": {
+            "subject": "user",
+            "subject_key": "username",
+            "data": [
+              "user",
+              "must_change_password"
+            ],
+            "description": "A user account was created (by an admin, or at the server's terminal). `data.user` is the new account. Admin scope only."
+          },
+          "account.user_updated": {
+            "subject": "user",
+            "subject_key": "username",
+            "data": [
+              "user",
+              "changes"
+            ],
+            "description": "A user's role changed, or the user was disabled or enabled. `data.changes` has `role` and/or `disabled`, each `{old, new}`; `data.user` is the account after the change. A change of the display name alone writes no event. Admin scope only."
+          },
+          "account.password_reset": {
+            "subject": "user",
+            "subject_key": "username",
+            "data": [
+              "user",
+              "must_change_password",
+              "sessions_revoked",
+              "tokens_revoked"
+            ],
+            "description": "Someone other than the user's own password change set a new password: an admin with `PATCH /users/{username}`, or the server's terminal command. `tokens_revoked` is how many of the user's tokens were revoked with it (0 without `revoke_tokens`); those tokens get no `account.token_revoked` of their own. Admin scope only."
+          },
+          "account.password_changed": {
+            "subject": "user",
+            "subject_key": "username",
+            "data": [
+              "user",
+              "sessions_revoked"
+            ],
+            "description": "A user changed their own password with the current one (`POST /me/password`). Admin scope only."
+          },
+          "account.token_created": {
+            "subject": "token",
+            "subject_key": "id",
+            "data": [
+              "token"
+            ],
+            "description": "An API token was created: a service token or a user's, by an admin, by its user or at the terminal. Never the secret. Admin scope only."
+          },
+          "account.token_revoked": {
+            "subject": "token",
+            "subject_key": "id",
+            "data": [
+              "token"
+            ],
+            "description": "An API token was revoked, by an admin, by its user or at the terminal. Admin scope only."
+          },
+          "account.sessions_revoked": {
+            "subject": "user",
+            "subject_key": "username",
+            "data": [
+              "user",
+              "sessions_revoked"
+            ],
+            "description": "A sign-out everywhere ended `sessions_revoked` login sessions of a user: by the user (`DELETE /me/sessions`, the other sessions) or by an admin (`DELETE /users/{username}/sessions`). None when it ended no session. Sessions ended by a password change or by disabling the user are part of those events. Admin scope only."
+          },
+          "account.login_burst": {
+            "subject": "address",
+            "subject_key": "address",
+            "data": [
+              "limit",
+              "username",
+              "username_hint",
+              "address",
+              "failures",
+              "window_seconds"
+            ],
+            "description": "Failed logins reached a limit of the login throttle. Subject: the client address (`unknown` when there is none). No actor (both parts null): nobody was signed in. At most one per throttle key per window and 20 an hour in all; when the database is busy the event is dropped and only the log has it. Admin scope only."
           }
         }
       },
@@ -5884,6 +6722,129 @@
             "type": "integer",
             "minimum": 0,
             "description": "`project.deleted`: how many tickets went with it."
+          },
+          "user": {
+            "type": "object",
+            "properties": {
+              "username": {
+                "type": "string"
+              },
+              "role": {
+                "type": "string",
+                "enum": [
+                  "viewer",
+                  "member",
+                  "admin"
+                ],
+                "x-open-enum": true
+              },
+              "disabled": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "username",
+              "role",
+              "disabled"
+            ],
+            "description": "`account.*` events about a user: the account after the change."
+          },
+          "token": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "scope": {
+                "type": "string",
+                "enum": [
+                  "read",
+                  "write",
+                  "admin"
+                ],
+                "x-open-enum": true
+              },
+              "user": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The username of the user the token belongs to; null for a service token."
+              },
+              "expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "RFC 3339 timestamp in UTC with `Z`; null when the token does not expire."
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "scope",
+              "user",
+              "expires_at"
+            ],
+            "description": "`account.token_created`, `account.token_revoked`: the token, never its secret."
+          },
+          "must_change_password": {
+            "type": "boolean",
+            "description": "`account.user_created`, `account.password_reset`: the password is a one-time password."
+          },
+          "sessions_revoked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`account.password_reset`, `account.password_changed`, `account.sessions_revoked`: how many login sessions of the user ended."
+          },
+          "tokens_revoked": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "`account.password_reset`: how many tokens of the user were revoked with the reset."
+          },
+          "limit": {
+            "type": "string",
+            "enum": [
+              "pair",
+              "address",
+              "username"
+            ],
+            "x-open-enum": true,
+            "description": "`account.login_burst`: which limit was reached: `username` (failures for one username), `address` (failures from one client address, whatever the username) or `pair` (one username from one address)."
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`account.login_burst`: the account the attempts aimed at; null when no account has that name, and for the `address` limit."
+          },
+          "username_hint": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`account.login_burst`: the first two characters of a submitted name that no account has, followed by `...`; null otherwise. The rest is never stored: people type passwords into the name field."
+          },
+          "address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`account.login_burst`: the client address the (last) failed attempt came from, as the throttle saw it; null when unknown. Personal data on a public server."
+          },
+          "failures": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "`account.login_burst`: failed attempts counted against the limit when it was reached."
+          },
+          "window_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "`account.login_burst`: the window the failures were counted in."
           }
         },
         "description": "Type-specific payload. `x-event-types` on `Event` lists which fields each type carries."
@@ -5923,13 +6884,16 @@
               "ticket",
               "release",
               "workflow",
-              "label"
+              "label",
+              "user",
+              "token",
+              "address"
             ],
             "x-open-enum": true
           },
           "key": {
             "type": "string",
-            "description": "Unique per subject type, instance-wide (ADR-0009 E8): project `KEY`, ticket `KEY-N`, workflow id as text, release `KEY/name`, label `KEY/label`. A project key never contains `/`."
+            "description": "Unique per subject type, instance-wide (ADR-0009 E8): project `KEY`, ticket `KEY-N`, workflow id as text, release `KEY/name`, label `KEY/label`. A project key never contains `/`. Account events (admin scope): user `username`, token id as text, address the client address of a login burst."
           }
         },
         "required": [
@@ -5954,9 +6918,17 @@
           "workflow.created",
           "workflow.updated",
           "workflow.deleted",
-          "label.renamed"
+          "label.renamed",
+          "account.user_created",
+          "account.user_updated",
+          "account.password_reset",
+          "account.password_changed",
+          "account.token_created",
+          "account.token_revoked",
+          "account.sessions_revoked",
+          "account.login_burst"
         ],
-        "description": "`<subject>.<verb>`. Open: new types may be added; skip unknown ones.",
+        "description": "`<subject>.<verb>`. Open: new types may be added; skip unknown ones. `account.*` are the security events (TKT-248): the feed returns them to the admin scope only.",
         "x-open-enum": true
       },
       "Export": {
@@ -6303,6 +7275,20 @@
           "exposed": {
             "type": "boolean",
             "description": "**read scope.** True when the server listens beyond loopback."
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "**read scope.** What is wrong with how this server is reached, in words for an operator: a public URL that is not https, a network bind without a public URL, a trusted-proxy network that is too wide, a proxied request that token-free mode refused in the last hour; a data directory that other local users can open; a settings file that is missing. Empty when nothing is."
+          },
+          "warning_codes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "**read scope.** One stable code for each kind of problem in `warnings`, for a monitor to match on: `insecure_public_url` (people reach the board over a network and no https public URL is configured, so the session cookie is neither `Secure` nor host-bound), `broad_trusted_proxies`, `data_dir_open` (the data directory existed before the server and other local users can open it), `proxied_requests_refused` (in the last hour a request that came through a reverse proxy was answered `401` because the server has no user accounts and no public URL that requires them), `settings_file_missing` (the server was started with a settings file named in its environment that does not exist, and requires accounts until the file is written), `test_seams` (the server was started with its test-only switches on, which only a test suite may do). Codes may be added. Empty when nothing is wrong."
           },
           "backups": {
             "type": "object",
@@ -6712,7 +7698,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Lower-case names with a face photo."
+            "description": "Lower-case names with a face photo. Empty for a caller without credentials on a server that requires accounts, and for a session that still holds a one-time password."
           },
           "stuck_days": {
             "type": "number",
@@ -6728,7 +7714,7 @@
           "status_labels": {
             "type": "object",
             "properties": {},
-            "description": "Status id -> label over every workflow, for the cross-project activity panel.",
+            "description": "Status id -> label over every workflow, for the cross-project activity panel. Empty for a caller without credentials on a server that requires accounts, and for a session that still holds a one-time password.",
             "additionalProperties": {
               "type": "string"
             }
@@ -7698,6 +8684,41 @@
           "scope"
         ]
       },
+      "MyTokenCreate": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "A label for the token, 1 to 100 characters, unique among the caller's live tokens."
+          },
+          "scope": {
+            "type": "string",
+            "enum": [
+              "read",
+              "write",
+              "admin"
+            ],
+            "description": "At most the scope of the caller's role."
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$",
+            "description": "Must be in the future, in UTC. Required for a caller whose role is `member` or `viewer`, and then at most 366 days ahead. An `admin` may set it at most 3650 days ahead; null or omitted, an admin's token never expires."
+          },
+          "actor": {
+            "type": "string",
+            "maxLength": 100
+          }
+        },
+        "required": [
+          "name",
+          "scope"
+        ]
+      },
       "TokenCreated": {
         "type": "object",
         "properties": {
@@ -8442,12 +9463,17 @@
           "password": {
             "type": "string",
             "maxLength": 1024,
-            "description": "A reset: the user's sessions end. At least 12 characters, at most 1024 bytes."
+            "description": "A reset: the user's sessions end; their tokens keep working unless `revoke_tokens` is true. At least 12 characters, at most 1024 bytes."
           },
           "must_change_password": {
             "type": "boolean",
             "default": true,
             "description": "Only with `password`: whether it is a one-time password."
+          },
+          "revoke_tokens": {
+            "type": "boolean",
+            "default": false,
+            "description": "Only with `password`: true also revokes every token of the user, in the same transaction as the reset. Without `password` it is `400 validation_failed`."
           },
           "actor": {
             "type": "string",
@@ -8641,7 +9667,7 @@
         ]
       },
       "Forbidden": {
-        "description": "Authenticated but not allowed (also: a session whose user must change a one-time password first), or the Host/Origin check refused the request.",
+        "description": "Authenticated but not allowed (also: a session whose user must change a one-time password first, and `session_required` where only a login session may act), or the Host/Origin check refused the request.",
         "headers": {
           "API-Version": {
             "$ref": "#/components/headers/API-Version"
@@ -8660,7 +9686,8 @@
         "x-error-codes": [
           "insufficient_scope",
           "host_not_allowed",
-          "origin_not_allowed"
+          "origin_not_allowed",
+          "session_required"
         ]
       },
       "NotFound": {
@@ -8843,7 +9870,7 @@
         ]
       },
       "RateLimited": {
-        "description": "Too many failed logins or password checks for this username or from this address: wait `Retry-After` seconds. General rate limits arrive in a later version (TKT-111).",
+        "description": "Too many requests. Either a rate limit: the caller's read or write requests a minute, or all requests from one client address (`RateLimit-*` name the bucket's numbers); or too many failed logins or password checks for this username or from this address (no `RateLimit-*` headers). Wait `Retry-After` seconds, then send the request again.",
         "headers": {
           "API-Version": {
             "$ref": "#/components/headers/API-Version"
@@ -8853,6 +9880,15 @@
           },
           "Retry-After": {
             "$ref": "#/components/headers/Retry-After"
+          },
+          "RateLimit-Limit": {
+            "$ref": "#/components/headers/RateLimit-Limit"
+          },
+          "RateLimit-Remaining": {
+            "$ref": "#/components/headers/RateLimit-Remaining"
+          },
+          "RateLimit-Reset": {
+            "$ref": "#/components/headers/RateLimit-Reset"
           }
         },
         "content": {
@@ -8864,8 +9900,7 @@
         },
         "x-error-codes": [
           "rate_limited"
-        ],
-        "x-unstable": true
+        ]
       },
       "PreconditionFailed": {
         "description": "Reserved: `If-Match` enforcement arrives in a later version (TKT-114).",
@@ -9092,9 +10127,30 @@
         }
       },
       "Set-Cookie": {
-        "description": "The session cookie, set at login and cleared at logout. Opaque, `HttpOnly; SameSite=Lax; Path=/`; `Secure` with the `__Host-` name prefix when the server's public URL is `https`. Clients send it back as it is and never read it.",
+        "description": "The session cookie, set at login and cleared at logout. A login sends a second `Set-Cookie` after it: the device cookie, which is not a credential and only marks a browser that has signed in as that user for the login throttle. The session cookie: opaque, `HttpOnly; SameSite=Lax; Path=/`; `Secure` with the `__Host-` name prefix when the server's public URL is `https`. Clients send it back as it is and never read it.",
         "schema": {
           "type": "string"
+        }
+      },
+      "RateLimit-Limit": {
+        "description": "Requests a minute allowed in the bucket that counted this request: the caller's read or write limit, or the client address's when no token or session was presented.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "RateLimit-Remaining": {
+        "description": "Requests that bucket still accepts right now (never more than its burst, a tenth of the minute limit and at least 10).",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        }
+      },
+      "RateLimit-Reset": {
+        "description": "Seconds until that bucket is full again.",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
         }
       }
     },

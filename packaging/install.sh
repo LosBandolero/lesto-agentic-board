@@ -155,6 +155,25 @@ cfg_is_postgres() {
 }
 health_url() { echo "http://$(cfg_host):$(cfg_port)$HEALTH_PATH"; }
 
+# Does the server, started on $CONFIG, require accounts by its settings (TKT-336)? This script does not decide
+# that and names no key or value of the file (TKT-335: install.sh decides nothing about access itself): it asks
+# lesto/configaccess.py in the installed tree, which reads with the one reader that matches server.py (the first line of a key wins,
+# the older prefixes, the public address; tests run both over the same files). The file is data, parsed by the
+# bundled Python (-I: the root-owned tree only, no PYTHONPATH) and never sourced, and this script's own environment
+# does not count (the service does not inherit it).
+ACCESS_PY='
+import sys
+from lesto import configaccess
+sys.exit(configaccess.main(sys.argv[1:]))
+'
+# cfg_accounts: 0 accounts are required, 1 they are not, 2 the file could not be read (nothing is assumed)
+cfg_accounts() {
+    local out
+    out=$("$OPT/python/bin/python3" -I -c "$ACCESS_PY" access "$CONFIG" 2>/dev/null) || return 2
+    case $out in accounts) return 0 ;; open) return 1 ;; esac
+    return 2
+}
+
 # ---- the bundled interpreter, for the two tiny jobs that need one (a health probe and a port probe)
 HEALTH_PY='
 import json, sys, urllib.request
@@ -408,7 +427,9 @@ print_plan() {
     say "  $n. wait up to ${HEALTH_WAIT}s for $(health_url) to answer"; n=$((n + 1))
     if wizard_wanted; then
         if [ "$UNATTENDED" = 1 ]; then tok="written to $(setup_token_file) (0600, root)"; else tok="printed once on this terminal"; fi
-        say "  $n. if the wizard chose network 'all': create the first admin token ($tok)"; n=$((n + 1))
+        say "  $n. if the settings then require accounts or the network is 'all': create the first admin token, unless one exists ($tok)"; n=$((n + 1))
+        if [ "$UNATTENDED" = 1 ]; then adm="not created unattended: the command is printed when no user exists"; else adm="asked for: a name, blank to skip, and a password"; fi
+        say "  $n. the first administrator ($adm)"; n=$((n + 1))
     fi
     if [ "$MODE" = upgrade ]; then
         say "  $n. if the new version is not healthy: roll back to $INSTALLED when no migration ran, else leave it and point at the snapshots"
@@ -565,6 +586,9 @@ rollback_or_report() {
     fi
     if [ "$MODE" != upgrade ] || [ ! -d "$OPT_PREV" ]; then
         warn "Nothing was rolled back (this was not an upgrade). Look at the log above, then: sudo lesto service restart"
+        if [ "$WIZARD_RAN" = 1 ]; then   # the two steps this run did not reach; a later install.sh is a repair and makes neither
+            warn "Once it runs, create the admin token and the first administrator by hand: $TOKEN_PENDING_CMD, then $ADMIN_PENDING_CMD"
+        fi
         return 1
     fi
     "$OPT/bin/lesto" service stop >/dev/null 2>&1
@@ -602,10 +626,50 @@ wait_healthy_old() {   # same probe, expecting the rolled-back version
     return "$rc"
 }
 
-# ---- the first admin token (step 10): only after the service is up, only when the bind is 'all'
+# ---- the first admin token (step 10): only after the service is up, only when the wizard ran in this run, and
+# only when the server then requires a token from every program: the settings require accounts (TKT-336: the
+# `lesto` command and the agents on this machine would get 401 otherwise) or the bind is 'all'. Never a second one:
+# not over an existing token file, and not while the database already holds a live admin token. A repair or an
+# upgrade without --reconfigure does not run the wizard, so it makes none.
 TOKEN_PENDING_CMD="sudo lesto token create admin --scope admin --local"
+token_wanted() {   # 0 yes; 1 no
+    [ "$WIZARD_RAN" = 1 ] || return 1
+    cfg_bind_all && return 0
+    cfg_accounts
+    case $? in
+        0) return 0 ;;
+        2) note "$CONFIG could not be read to tell whether the server requires accounts, so no admin token was made. If the lesto command is refused (401): $TOKEN_PENDING_CMD" ;;
+    esac
+    return 1
+}
+# admin_token_exists: 0 the database holds a live admin token, 1 it holds none, 2 it could not be asked. Asked in
+# the machine-readable form (`--json`), never read off the table for people: a token's name can hold anything, a
+# line that looks like another token's included. Live is the server's word: not revoked and not expired. The list
+# is parsed by the bundled Python and never printed.
+TOKENS_PY='
+import json, sys
+try:
+    rows = json.load(sys.stdin)
+    if not isinstance(rows, list):
+        raise ValueError
+    live = False
+    for r in rows:
+        if not isinstance(r["scope"], str) or r["state"] not in ("live", "expired", "revoked"):
+            raise ValueError
+        live = live or (r["scope"] == "admin" and r["state"] == "live")
+except Exception:
+    sys.exit(2)
+sys.exit(0 if live else 1)
+'
+admin_token_exists() {
+    local out
+    out=$("$OPT/bin/lesto" token list --local --json 2>/dev/null) || return 2
+    printf '%s\n' "$out" | "$OPT/python/bin/python3" -I -c "$TOKENS_PY" 2>/dev/null
+    case $? in 0) return 0 ;; 1) return 1 ;; esac
+    return 2
+}
 step_token() {
-    wizard_ran_bind_all || return 0
+    token_wanted || return 0
     if [ "$H_REACH" = false ]; then
         note "the PostgreSQL database is not reachable yet, so the first admin token could not be made. Once it is: $TOKEN_PENDING_CMD"
         return 0
@@ -621,6 +685,16 @@ step_token() {
             warn "install.sh: $tf is a symbolic link that leads nowhere; no token was written through it. The install itself is done. Remove the link, then: $TOKEN_PENDING_CMD"
             return 1
         fi
+    fi
+    admin_token_exists
+    case $? in
+        0) note "an admin token already exists (sudo lesto token list --local), so no new one was made. For another, under a name of its own: sudo lesto token create NAME --scope admin --local"
+           return 0 ;;
+        1) ;;
+        *) warn "install.sh: could not look for an existing admin token (lesto token list --local --json failed), so none was made. The install itself is done. Create it with: $TOKEN_PENDING_CMD"
+           return 1 ;;
+    esac
+    if [ "$UNATTENDED" = 1 ]; then
         mkdir -p "$(dirname "$tf")" || { warn "install.sh: cannot create $(dirname "$tf")"; return 1; }
         # Created 0600 by root BEFORE the secret exists, so the token is never readable by anyone else; created
         # with noclobber (O_EXCL: a new file, never through a link, never over a file), and the secret goes to the
@@ -645,7 +719,7 @@ step_token() {
             warn "install.sh: the admin token could not be created (exit $rc). The install itself is done. Create it with: $TOKEN_PENDING_CMD"
             return 1
         fi
-        say "the first admin token (scope admin) was written to $tf (mode 0600, root only). Use it as LESTO_TOKEN."
+        say "the first admin token (scope admin) was written to $tf (mode 0600, root only). The lesto command and agents use it as LESTO_TOKEN."
     else
         secret=$("$OPT/bin/lesto" token create admin --scope admin --local); rc=$?
         if [ "$rc" != 0 ] || [ -z "$secret" ]; then
@@ -658,7 +732,33 @@ step_token() {
         say ""
     fi
 }
-wizard_ran_bind_all() { [ "$WIZARD_RAN" = 1 ] && cfg_bind_all; }
+
+# ---- the first administrator (step 10b, TKT-257): only after the service is up (the database exists only then),
+# only when the wizard ran. `lesto setup --first-admin` asks (name, blank to skip; password twice, not shown) and
+# writes as the service account; unattended it creates nothing and prints the one command when no user exists.
+# This script never sees the password.
+ADMIN_PENDING_CMD="sudo lesto setup --first-admin"
+step_admin() {
+    [ "$WIZARD_RAN" = 1 ] || return 0
+    if [ "$H_REACH" = false ]; then
+        note "the PostgreSQL database is not reachable yet, so the first administrator was not asked for. Once it is: $ADMIN_PENDING_CMD"
+        return 0
+    fi
+    local rc
+    say ""
+    if [ "$UNATTENDED" = 1 ]; then
+        "$OPT/bin/lesto" setup --first-admin --unattended
+    else
+        "$OPT/bin/lesto" setup --first-admin
+    fi
+    rc=$?
+    case $rc in
+        0) return 0 ;;
+        3) note "no first administrator was created. To create one: $ADMIN_PENDING_CMD"; return 0 ;;
+        *) warn "install.sh: the first administrator could not be created (exit $rc). The install itself is done. Create it with: $ADMIN_PENDING_CMD"
+           return 1 ;;
+    esac
+}
 
 # ---- the account, directories and command link (shared; the account itself is per OS)
 make_dirs() {
@@ -701,6 +801,132 @@ link_command() {
 }
 
 # -------------------------------------------------------------------------------------------------- 3. Linux section
+
+# BEGIN ROUTE CHECK
+# Which install owns the service file (TKT-333; ADR-0013, amendment of 2026-12-28: the zip route and the pip route
+# never share a machine, and neither rewrites or removes the other's unit). `lesto service` writes
+# `# lesto packaged install: <prefix> (written by ...)` as the unit's first line; the words alone say nothing, the
+# path after them names the owner. Only this root-owned file is read: nothing under the data, settings or log
+# directories decides. Deny by default: only the exact zip line is "zip", so a forged line can only cause a refusal.
+# This block is the same text in install.sh and uninstall.sh (a test compares them).
+unit_first_line() {
+    local line=""
+    [ -f "$1" ] && [ -r "$1" ] && IFS= read -r line < "$1" 2>/dev/null
+    printf '%s' "$line"
+}
+unit_route() {   # zip | venv (a marker with another path) | foreign (no marker) | none (no file)
+    local unit=$SYSTEMD_ETC/lesto.service
+    if [ ! -e "$unit" ] && [ ! -L "$unit" ]; then echo none; return 0; fi
+    # a link is never ours, whatever its target says: `lesto service` writes a regular file, and a link (systemctl
+    # link, a packaging script) may lead to a file that someone other than root can write
+    if [ -L "$unit" ]; then echo foreign; return 0; fi
+    case $(unit_first_line "$unit") in
+        "# $MARKER_TEXT $OPT"|"# $MARKER_TEXT $OPT "*) echo zip ;;
+        "# $MARKER_TEXT /"*) echo venv ;;
+        *) echo foreign ;;
+    esac
+}
+unit_prefix() {   # the path in the marker: up to the first space, as lesto/service.py reads it
+    local rest
+    rest=$(unit_first_line "$SYSTEMD_ETC/lesto.service")
+    rest=${rest#"# $MARKER_TEXT "}
+    printf '%s' "${rest%% *}"
+}
+# a path from a file is printed only when it is made of the characters `lesto service` accepts in a prefix
+# (SAFE_PREFIX in lesto/layout.py: letters, digits and / . _ + -); anything else never reaches the terminal
+path_is_plain() { case $1 in ''|*[!A-Za-z0-9/._+-]*) return 1 ;; esac; return 0; }
+shown_path() { if path_is_plain "$1"; then printf '%s' "$1"; else printf 'an unreadable path'; fi; }
+# END ROUTE CHECK
+
+# what is at $BIN_LINK when it is not this installer's link, and how to clear it; empty when the path is free or ours
+command_path_kind() {
+    if [ -L "$BIN_LINK" ]; then
+        [ "$(readlink "$BIN_LINK")" = "$OPT/bin/lesto" ] || echo link
+    elif [ -d "$BIN_LINK" ]; then echo directory
+    elif [ -f "$BIN_LINK" ]; then echo "regular file"
+    elif [ -e "$BIN_LINK" ]; then echo "special file"
+    fi
+}
+# The steps of a refusal are printed so that each line can be pasted into a shell as it is (TKT-338): a command
+# line holds the command and nothing else, and what it is for stands on the line above it, after a `#`. Those `#`
+# lines carry no character a shell acts on (no brackets, quotes or semicolons: a shell without interactive comments,
+# zsh by default, then only says it has no command `#`). The last step is this run again: the same script, with the
+# same options (an answers file by its full path), left out when they cannot be printed safely.
+AGAIN_CMD="" AGAIN_NOTE=""
+again_command() {   # sets AGAIN_CMD (a line to paste) and AGAIN_NOTE (what it is)
+    AGAIN_CMD="sudo bash install.sh"; AGAIN_NOTE="this installer again"
+    if path_is_plain "$SRC"; then
+        AGAIN_CMD="sudo bash $SRC/install.sh"
+    else
+        AGAIN_NOTE="$AGAIN_NOTE, from the folder the zip unpacked to"
+    fi
+    [ "$UNATTENDED" = 1 ] && AGAIN_CMD="$AGAIN_CMD --unattended"
+    if [ -n "$ANSWERS" ]; then   # absolute since parse_args, so the line does not depend on the folder it is pasted in
+        if path_is_plain "$ANSWERS"; then
+            AGAIN_CMD="$AGAIN_CMD --answers-file $ANSWERS"
+        else
+            AGAIN_NOTE="$AGAIN_NOTE, add --answers-file and your answers file"
+        fi
+    fi
+    [ "$RECONFIGURE" = 1 ] && AGAIN_CMD="$AGAIN_CMD --reconfigure"
+    [ "$ASSUME_YES" = 1 ] && AGAIN_CMD="$AGAIN_CMD --yes"
+    [ "$DRY_RUN" = 1 ] && AGAIN_CMD="$AGAIN_CMD --dry-run"
+    return 0
+}
+# a name next to $BIN_LINK that nothing has: `mv` onto an existing file would replace it, into a directory nest in it
+free_old_name() {
+    local name=$BIN_LINK.old i=1
+    while [ -e "$name" ] || [ -L "$name" ]; do name=$BIN_LINK.old.$i; i=$((i + 1)); done
+    printf '%s' "$name"
+}
+venv_unit_refusal() {   # the unit belongs to a pip virtual environment: exit 2 before anything is changed
+    local prefix remove remove_note="" upgrade kind clear="" n=2
+    prefix=$(unit_prefix)
+    if path_is_plain "$prefix"; then
+        remove="sudo $prefix/bin/lesto service uninstall"
+        upgrade="sudo $prefix/bin/pip install --upgrade lesto, then sudo $prefix/bin/lesto service restart"
+    else
+        remove="sudo lesto service uninstall"
+        remove_note=", using the lesto command of that environment, whose path cannot be printed here"
+        upgrade="pip install --upgrade lesto in that environment, then sudo lesto service restart"
+    fi
+    # the whole sequence at once: `lesto service uninstall` leaves that install's command at $BIN_LINK, and the next
+    # install.sh would refuse on it
+    kind=$(command_path_kind)
+    case $kind in
+        "") ;;
+        link) clear="
+  # $n. remove the command of that install, a link to $(shown_path "$(readlink "$BIN_LINK" 2>/dev/null)"), which service uninstall leaves behind
+  sudo rm $BIN_LINK"; n=3 ;;
+        *) clear="
+  # $n. move what is at the path of the command away: a $kind, not the link of this installer
+  sudo mv $BIN_LINK $(free_old_name)"; n=3 ;;
+    esac
+    again_command
+    die 2 "install.sh: refusing: this machine's Lesto service was installed from a pip virtual environment ($(shown_path "$prefix")); $SYSTEMD_ETC/lesto.service is its service file, not this installer's. The two routes do not share a machine.
+To move to the zip, run these in this order:
+  # 1. remove that service$remove_note: the data in $DATA_DIR and $CONF_DIR stays and the zip install reuses it
+  $remove$clear
+  # $n. $AGAIN_NOTE
+  $AGAIN_CMD
+To stay on pip: upgrade with $upgrade.
+Nothing was changed."
+}
+other_link_refusal() {   # $BIN_LINK is a link, but not this installer's: exit 2 before anything is changed
+    local target
+    target=$(readlink "$BIN_LINK" 2>/dev/null)
+    again_command
+    die 2 "install.sh: refusing: $BIN_LINK is a link to $(shown_path "$target"), not to $OPT/bin/lesto. It looks like the command of another Lesto install (a pip virtual environment, for example, whose service was removed with lesto service uninstall). The two routes do not share a machine.
+To move to the zip, run these in this order:
+  # 1. look where that link leads, and check that nothing uses it: no Lesto service is installed from there
+  ls -l $BIN_LINK
+  # 2. remove the link: the data in $DATA_DIR and $CONF_DIR stays and the zip install reuses it
+  sudo rm $BIN_LINK
+  # 3. $AGAIN_NOTE
+  $AGAIN_CMD
+To stay on pip: leave the link and upgrade with pip install --upgrade lesto in that environment.
+Nothing was changed."
+}
 
 os_linux_service_file() { echo "$SYSTEMD_ETC/lesto.service"; }
 
@@ -748,15 +974,20 @@ os_linux_guards() {
         die 2 "install.sh: refusing: a checkout-run Lesto is installed as a service on this machine:$found
 A packaged install and a checkout service must not share a machine (two servers would split the tickets between two databases). Remove the checkout service first (bin/install-service --uninstall, from its checkout), then run install.sh again. Nothing was changed."
     fi
+    # the service file and the command: this installer's own, or absent. Checked here, before the plan, the lock,
+    # the stop, the snapshot, the tree and the wizard, so another install's running service is never stopped.
     local unit=$SYSTEMD_ETC/lesto.service
-    if [ -e "$unit" ] || [ -L "$unit" ]; then
-        if ! head -n 1 "$unit" 2>/dev/null | grep -q "^# $MARKER_TEXT"; then
-            die 2 "install.sh: refusing: $unit exists but was not written by lesto service (its first line has no '$MARKER_TEXT' marker). It is left as it is. Look at it, and remove it yourself if it should go, then run install.sh again. Nothing was changed."
-        fi
-    fi
-    if [ -e "$BIN_LINK" ] && [ ! -L "$BIN_LINK" ]; then
-        die 2 "install.sh: refusing: $BIN_LINK exists and is a regular file, not a link to $OPT/bin/lesto. Move it away (it may be another install of Lesto), then run install.sh again. Nothing was changed."
-    fi
+    case $(unit_route) in
+        foreign) die 2 "install.sh: refusing: $unit exists but was not written by lesto service (its first line has no '$MARKER_TEXT' marker). It is left as it is. Look at it, and remove it yourself if it should go, then run install.sh again. Nothing was changed." ;;
+        venv) venv_unit_refusal ;;
+    esac
+    local kind
+    kind=$(command_path_kind)
+    case $kind in
+        "") ;;
+        link) other_link_refusal ;;
+        *) die 2 "install.sh: refusing: $BIN_LINK exists and is a $kind, not a link to $OPT/bin/lesto. Move it away (it may be another install of Lesto), then run install.sh again. Nothing was changed." ;;
+    esac
 }
 
 os_linux_account() {
@@ -879,6 +1110,7 @@ main() {
     # -- step 10: the first admin token
     local token_rc=0
     step_token || token_rc=1
+    step_admin || token_rc=1
 
     # -- step 11: finish
     if [ "$MODE" = upgrade ] || [ -d "$OPT_PREV" ]; then rm -rf "$OPT_PREV"; fi

@@ -389,6 +389,9 @@ dialog.sheet .err { padding: 0 26px; }
 .comment .who { display: flex; gap: 8px; align-items: baseline; font-size: 13px; color: var(--text); min-width: 0; }
 .comment .who b { font-weight: 600; white-space: nowrap; }
 .comment .who span { color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* TKT-320: written through a service token; the name is the agent's own word. A small ring, the detail in the tooltip. */
+.via-token { display: inline-block; width: 7px; height: 7px; margin-left: 5px; border: 1.5px solid var(--muted); border-radius: 50%; vertical-align: middle; flex: none; align-self: center; opacity: .7; cursor: help; }
+.comment .who .via-token { margin-left: 0; }
 .comment .who em { font: normal 500 10.5px var(--mono); color: var(--muted); margin-left: auto; white-space: nowrap; }
 .comment .body { margin-top: 3px; color: var(--text-2); font-size: 13px; line-height: 1.55; }
 .hist { font-size: 12px; color: var(--muted); padding: 2px 0; }
@@ -724,6 +727,54 @@ header .toolbar > #userBtnTop { padding: 0 5px; }
 .empty .menu-btn { position: fixed; top: 10px; left: 10px; min-width: 44px; min-height: 44px; }
 
 #pwform .field-hint { margin-top: 6px; }
+
+/* Users and tokens (TKT-246): lists of rows in the dialog, each with its actions; the one-time panel for a new
+   token or a one-time password. Rows wrap, so the same markup fits a phone. */
+.acct .acct-lead { margin: 12px 0 8px; color: var(--text-2); font-size: 13px; line-height: 1.5; }
+.acct .snippet-status:empty { min-height: 0; margin: 0; }
+.acct .err:empty { display: none; }
+.acct .err { margin: 8px 0; line-height: 1.45; }
+.acct-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; }
+.acct-row { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.acct-row.off .acct-who { opacity: .6; }
+.acct-who { flex: 1 1 220px; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.acct-who b { font-weight: 600; overflow-wrap: anywhere; }
+.acct-sub { flex-basis: 100%; font: 500 11.5px var(--mono); color: var(--muted); overflow-wrap: anywhere; }
+.acct-row .st-off { color: var(--bug); border-color: color-mix(in srgb, var(--bug) 45%, transparent); }
+.acct-row .st-otp { color: var(--signal); border-color: color-mix(in srgb, var(--signal) 45%, transparent); }
+.acct-acts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.acct-acts button, .acct-acts select { min-height: 34px; margin: 0; }
+.acct-acts select { width: auto; }
+.acct-acts button:disabled, .acct-acts select:disabled { opacity: .45; cursor: default; }
+.acct-row > .field-hint { flex-basis: 100%; margin: 0; }
+.acct-confirm { flex-basis: 100%; padding: 10px 12px; border: 1px solid #7a2e2e; border-radius: 10px; background: #1d1213; font-size: 13px; }
+.acct-confirm[hidden] { display: none; }
+.acct-confirm p { margin: 0 0 8px; }
+.acct-empty { margin: 12px 0; color: var(--muted); }
+.acct-gone { margin-top: 12px; font-size: 13px; color: var(--muted); }
+.acct-gone summary { cursor: pointer; padding: 6px 0; }
+.acct-h { margin: 22px 0 4px; font: 600 10.5px var(--mono); text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+.acct-otp { display: flex; gap: 8px; }
+.acct-otp input { font-family: var(--mono); min-width: 0; }
+.acct-otp button { flex: none; }
+.acct .field-hint { margin: 6px 0 0; }
+label.acct-check { display: flex; align-items: center; gap: 8px; margin: 16px 0 0; font: inherit; text-transform: none; letter-spacing: 0; color: var(--text); min-height: 32px; }
+label.acct-check input { width: 18px; height: 18px; flex: none; margin: 0; }
+.acct-secret { font-size: 14px; user-select: all; -webkit-user-select: all; }
+.acct-copy { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.acct-copy .snippet-status { margin: 0; }
+.acct-hint { margin-top: 6px; color: var(--text-2); max-height: none; }
+.acct .dlg-head strong, #secretForm .dlg-head strong { min-width: 0; overflow-wrap: anywhere; }
+.acct-confirm .acct-acts { justify-content: flex-end; }
+#secretForm .acct-confirm { margin-top: 14px; }
+@media (max-width: 700px) {
+  .acct-acts { flex-basis: 100%; }
+  .acct input:not([type=checkbox]), .acct select { min-height: 44px; }
+  .acct-gone summary { padding: 13px 0; }
+  .acct-acts button, .acct-acts select, .acct-otp button, #signOutOthers, #secretCopy { min-height: 44px; }
+  .acct-acts select, .acct input, .acct select { font-size: 16px; }  /* 16px: iOS doesn't zoom the page on focus */
+  .acct-acts button { flex: 1 1 auto; }
+}
 
 body.login-page { display: block; height: auto; min-height: 100vh; min-height: 100dvh; overflow: auto; }
 .login { width: min(400px, 100%); margin: 0 auto; padding: max(48px, 12vh) 20px 40px; }

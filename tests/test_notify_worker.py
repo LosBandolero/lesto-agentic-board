@@ -671,10 +671,10 @@ class ServerTokenFile(unittest.TestCase):
         fake = FakeTelegram().start()
         self.addCleanup(fake.stop)
         srv = self.server(LESTO_TELEGRAM_TOKEN_FILE="telegram-token", LESTO_TELEGRAM_API_BASE=fake.url,
-                          LESTO_PUBLIC_URL="https://board.example/")
+                          LESTO_PUBLIC_URL="https://board.tail0a1b2c.ts.net/")
         path = write_token(srv.dir)
         srv.start()
-        self.assertIn(f"telegram notifications on (token file {path}, board link https://board.example, "
+        self.assertIn(f"telegram notifications on (token file {path}, board link https://board.tail0a1b2c.ts.net, "
                       f"TEST receiver {fake.url})", srv.log())
         srv.stop()
         self.assertNotIn(TOKEN, srv.log())

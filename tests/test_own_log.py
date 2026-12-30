@@ -51,7 +51,7 @@ class ServiceMode(OwnLogCase):
         self.assertEqual(journal.count(OPENED.format(self.own)), 1, journal)
         self.assertEqual(len(journal.strip().splitlines()), 1, journal)   # everything else is in the file
         self.assertIn("running at", own)
-        self.assertEqual(stat.S_IMODE(self.own.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.own.stat().st_mode), 0o640)   # fchmod, not the umask (TKT-323)
         self.assertTrue(stat.S_ISREG(self.own.lstat().st_mode))
         # later lines go to the file, and the journal stays as it was
         size = srv.log_path.stat().st_size
@@ -59,7 +59,7 @@ class ServiceMode(OwnLogCase):
         self.assertIn("(manual)", self.own.read_text())
         self.assertEqual(srv.log_path.stat().st_size, size)
 
-    def test_the_mode_is_0640_less_the_umask(self):
+    def test_the_mode_is_0640_under_the_usual_umask_too(self):
         srv = self.server()
         old = os.umask(0o022)
         try:
@@ -75,6 +75,17 @@ class ServiceMode(OwnLogCase):
         own = self.own.read_text()
         self.assertTrue(own.startswith("an older line\n"))
         self.assertIn("running at", own)
+
+    def test_an_existing_log_keeps_its_mode(self):
+        """TKT-323: only a file the server creates is given 0640; one that is there may be the operator's choice."""
+        for mode in (0o600, 0o644):
+            with self.subTest(mode=oct(mode)):
+                srv = self.server()
+                self.own.write_text("an older line\n")
+                self.own.chmod(mode)
+                srv.start()
+                self.assertIn("running at", self.own.read_text())
+                self.assertEqual(stat.S_IMODE(self.own.stat().st_mode), mode)
 
     def test_a_refused_setting_is_in_the_file_too(self):
         """The redirect is the first step of the start, so a refusal (exit 2) is where the docs say to look."""
@@ -97,16 +108,38 @@ class ServiceMode(OwnLogCase):
         self.assertEqual(victim.read_text(), "untouched\n")
         for p in self.logdir.iterdir():
             if not p.is_symlink():   # the planted link itself may have been moved to .2, never written through
-                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o640 & ~self.umask(), p)
+                self.assertEqual(stat.S_IMODE(p.stat().st_mode), 0o640, p)
         self.assertFalse(self.own.is_symlink())
         self.assertLess(self.own.stat().st_size, 1500 + 200)
         self.assertTrue(srv.get("/api/health")["ok"])
 
-    @staticmethod
-    def umask():
-        m = os.umask(0)
-        os.umask(m)
-        return m
+    def test_a_rotation_leaves_server_log_0640_under_any_umask(self):
+        """TKT-323: the unit's UMask=0077 made the re-created server.log 0600. The file that was there before the
+        start keeps its mode when it becomes server.log.1 (install.sh makes it 0640; here 0600, to tell them
+        apart), and nothing in the folder is readable by others."""
+        for umask in (0o077, 0o022):
+            with self.subTest(umask=oct(umask)):
+                srv = self.server(LESTO_LOG_MAX_BYTES=1500, LESTO_LOG_KEEP=5)
+                self.own.write_text("made before the start\n")
+                self.own.chmod(0o600)
+                old = os.umask(umask)
+                try:
+                    srv.start()
+                finally:
+                    os.umask(old)
+                for _ in range(200):
+                    srv.ok("POST", "/api/backups")   # each logs one line
+                    if (self.logdir / "server.log.1").exists():
+                        break
+                self.assertEqual(sorted(p.name for p in self.logdir.iterdir()), ["server.log", "server.log.1"])
+                first = self.logdir / "server.log.1"
+                self.assertTrue(first.read_text().startswith("made before the start\n"))
+                self.assertEqual(stat.S_IMODE(first.stat().st_mode), 0o600)
+                self.assertEqual(stat.S_IMODE(self.own.stat().st_mode), 0o640)
+                for p in self.logdir.iterdir():
+                    self.assertEqual(stat.S_IMODE(p.stat().st_mode) & 0o007, 0, p)
+                srv.ok("POST", "/api/backups")
+                self.assertIn("(manual)", self.own.read_text())   # and the new file is the one written to
 
 
 class NeverThroughALink(OwnLogCase):

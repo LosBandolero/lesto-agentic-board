@@ -5,7 +5,7 @@
 #
 # Phases: unpack, install, check, repair, uninstall, purge. The host copies this file and the zip (/tmp/lesto-under-test.zip)
 # in with `limactl copy`. Every verdict is one line `RESULT <step> PASS|FAIL <detail>` that the host collects; the
-# steps are install, status, port, health, repair, uninstall and purge. Nothing here knows the live board: the port
+# steps are install, status, port, health, admin, repair, uninstall and purge. Nothing here knows the live board: the port
 # is read from /etc/lesto/config.env, never assumed.
 export LC_ALL=C
 set -u
@@ -101,6 +101,30 @@ phase_check() {   # status, port, health
     else fail "${step_prefix}health" "no 200 within 90 s (last: $code)"; fi
 }
 
+# ---- the first administrator (TKT-257): created as root through `lesto setup --first-admin`, the password on stdin;
+# then nothing under the data dir may belong to anyone but the service account (a root-owned lesto.db-wal would lock
+# the service out), the user must be listed, the board must still be healthy, and a second run must create nothing
+phase_admin() {
+    local pw out rc listed foreign code
+    pw=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))') || { fail admin "cannot make a password"; return; }
+    out=$(printf '%s\n' "$pw" | "$OPT/bin/lesto" setup --first-admin --admin smoke-admin --password-stdin 2>&1); rc=$?
+    printf '%s\n' "$out" | tail -n 5 >&2
+    if [ "$rc" != 0 ]; then fail admin "lesto setup --first-admin exit $rc"; return; fi
+    case $out in *"$pw"*) fail admin "the password was printed"; return ;; esac
+    listed=$("$OPT/bin/lesto" user list --local 2>&1)
+    case $listed in smoke-admin*admin*) ;; *) fail admin "lesto user list --local does not show smoke-admin as admin"; return ;; esac
+    foreign=$(find "$DATA_DIR" ! -user lesto 2>/dev/null | head -n 3 | tr '\n' ' ')
+    if [ -n "$foreign" ]; then fail admin "not owned by lesto: $foreign"; return; fi
+    out=$(runuser -u lesto -- "$OPT/bin/lesto" user list --local 2>&1)
+    case $out in smoke-admin*) ;; *) fail admin "as the service account, lesto user list --local did not find the database"; return ;; esac
+    printf '%s\n' "$pw" | "$OPT/bin/lesto" setup --first-admin --admin second-admin --password-stdin >/dev/null 2>&1; rc=$?
+    if [ "$rc" != 0 ] || "$OPT/bin/lesto" user list --local 2>/dev/null | grep -q '^second-admin'; then
+        fail admin "a second run was not skipped (exit $rc)"; return
+    fi
+    if code=$(wait_health); then ok admin "smoke-admin created as the service account; second run skipped; health 200"
+    else fail admin "no health 200 after the first user (last: $code)"; fi
+}
+
 phase_repair() {   # re-run install.sh over the running install (same version: repair; the data and port stay)
     local before after out rc
     before=$(cat "$STATE.port" 2>/dev/null)
@@ -145,7 +169,7 @@ main() {
     case $phase in
         unpack)    unpack || { fail install "cannot unpack $ZIP"; exit 1; } ;;
         install)   phase_install ;;
-        check)     phase_check "" ;;
+        check)     phase_check ""; phase_admin ;;
         repair)    phase_repair ;;
         uninstall) phase_uninstall ;;
         purge)     phase_purge ;;

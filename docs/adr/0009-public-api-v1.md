@@ -138,7 +138,8 @@ event types or webhook headers. Every header is standard or generic: `Authorizat
 - **401 `unauthenticated`**: no token where one is required, or the token is malformed, unknown,
   revoked or expired. Sent with `WWW-Authenticate: Bearer`.
 - **403**: authenticated but not allowed. Codes: `insufficient_scope` (the error names the required
-  scope), `host_not_allowed` and `origin_not_allowed` (the TKT-51 checks, which stay ahead of auth).
+  scope), `host_not_allowed` and `origin_not_allowed` (the TKT-51 checks, which stay ahead of auth), and
+  `session_required` (TKT-295, ADR-0017 §10: an action only a login session may take, asked for with a token).
 - Business-rule refusals are **not** 403. Editing the built-in workflow is `409 read_only` (today it is
   403).
 - **Attribution (ADR-0004, ADR-0006).** Every write accepts `actor`, the agent name. It is a body field
@@ -175,7 +176,7 @@ on every client); 403 for "no token" (wrong: 401 tells the client to authenticat
   |---|---|
   | 400 | `bad_request`, `invalid_json`, `validation_failed`, `unknown_parameter`, `invalid_cursor` |
   | 401 | `unauthenticated` |
-  | 403 | `insufficient_scope`, `host_not_allowed`, `origin_not_allowed` |
+  | 403 | `insufficient_scope`, `host_not_allowed`, `origin_not_allowed`, `session_required` |
   | 404 | `not_found` |
   | 405 | `method_not_allowed` |
   | 409 | `conflict`, `already_exists`, `in_use`, `read_only`, `cycle`, `idempotency_key_reused`, `nothing_to_release` (E5) |
@@ -360,6 +361,10 @@ the audit log (TKT-90):
   - release: `release.created`, `release.deleted` (TKT-181: an unused release removed)
   - workflow: `workflow.created`, `workflow.updated`, `workflow.deleted`
   - label: `label.renamed`
+  - account (TKT-248, ADR-0017 §10 as amended; returned to the admin scope only): `account.user_created`,
+    `account.user_updated`, `account.password_reset`, `account.password_changed`, `account.token_created`,
+    `account.token_revoked`, `account.sessions_revoked`, `account.login_burst`. Subjects: user `username`, token
+    id, and for a login burst the client address.
   - M2 adds `comment.updated`, `comment.deleted` and token/user events. New types are additive.
 - **One event per subject per kind of change.** A PATCH emits its events in a fixed order:
   1. `ticket.updated` (with `changes: {"assignee": {"old": ..., "new": ...}}`), if any field other than
@@ -392,8 +397,72 @@ the audit log (TKT-90):
   buckets.
 - The `local` principal (token-free mode) is unlimited by default, so single-user and loopback setups
   and the web UI are never throttled.
-- Per-address limits apply only to unauthenticated requests on a direct non-loopback bind. Behind a
-  proxy (Tailscale serve) every peer is 127.0.0.1, so per-address limits are meaningless there.
+- ~~Per-address limits apply only to unauthenticated requests on a direct non-loopback bind. Behind a
+  proxy (Tailscale serve) every peer is 127.0.0.1, so per-address limits are meaningless there.~~
+  Superseded by the amendment below: since TKT-244 the client address behind a trusted proxy is known.
+
+### Amendment (2026-12-28, TKT-111): the limits as shipped
+
+Decided by software-architect in the design comment on TKT-111 (2026-12-28), for the team release: a server
+on a public URL needs the limits now. Everything above stands except the struck bullet.
+
+**Buckets.** In-memory token buckets in `lesto/ratelimit.py` (stdlib only): one lock, no database access,
+nothing written, nothing at startup; a restart resets them. One server per database (ADR-0005), so there is
+nothing to share between servers.
+
+| Key | Counts | Setting | Default a minute | Burst |
+|---|---|---|---|---|
+| `("p", principal, "read")` | `GET`, `HEAD` of a token or session user | `LESTO_RATE_READ` | 1200 | 120 |
+| `("p", principal, "write")` | every other method of that principal | `LESTO_RATE_WRITE` | 300 | 30 |
+| `("a", client address)` | every request from that address | `LESTO_RATE_ADDR` | 6000 | 600 |
+
+- The burst is one tenth of the minute number, at least 10; the refill is the minute number over 60 a
+  second. A request takes one; a refused request takes nothing.
+- The principal is what `authenticate()` returns: a service token's name, or a user's username (all of a
+  user's tokens and sessions share the user's two buckets; usernames and token names are one namespace,
+  ADR-0017). The `local` principal of token-free mode and an anonymous caller have no principal bucket.
+- The client address is `accounts.client_address(peer, X-Forwarded-For, LESTO_TRUSTED_PROXIES)` (TKT-244):
+  the peer, or behind a trusted proxy (default loopback) the rightmost forwarded entry that is not one.
+  Never the raw peer behind a proxy, never a forwarded header from an untrusted peer. The address number
+  is only a flood guard (a whole office can share one NAT address); fairness comes from the principal
+  buckets.
+- A request whose client address is loopback and that presents no `Authorization` header and no session
+  cookie is not counted by address. In token-free mode that is the `local` caller, so loopback setups and
+  their web UI are never throttled; in accounts mode such a request is anonymous and reads nothing.
+- `0` means unlimited for that kind; `LESTO_RATE_LIMIT=off` switches all three off. A value that can't be
+  read keeps the default and is reported at startup. No overrides per token (Step 2 of the on-prem plan may
+  add them for agent identities).
+- Bounded at 20,000 buckets. When full, buckets that have refilled completely are forgotten first (a new
+  bucket starts full, so this changes nothing), then the least recently used half. Forgetting a bucket only
+  ever favours its client.
+
+**Where it hooks.** One place in each request pipeline, after the route is matched and before the handler
+(A.1 steps 3a and 6a): `/api/v1` in `lesto/api/v1.py`, the legacy `/api` in `server.py`, both through
+`limit_address()` and `limit_principal()`. The address bucket is checked before `authenticate()` touches the
+database, so a flood of bad tokens costs a dictionary lookup and no read. The principal bucket is checked
+right after `authenticate()`, before the scope check, so a request refused for its scope is counted too.
+`/api/v1` and the legacy `/api` count into the same buckets.
+
+**Not limited.** `GET /api/v1/health` and `/api/health`, static files and the web app shell (the connection
+cap and the read timeout guard those, TKT-244), and requests that match no route (they read nothing). The
+login route counts against the address bucket only; the login throttle (ADR-0017 §10) owns the rest.
+
+**Response.** `429`, error code `rate_limited`, a message that names the class (read requests, write
+requests, requests from this address) and the wait, and `Retry-After` in whole seconds, rounded up, at
+least 1. The legacy `/api` sends the same message as `{"error": "<text>"}`. Every response to a counted
+request carries, as whole numbers:
+
+- `RateLimit-Limit`: the minute number of the bucket described
+- `RateLimit-Remaining`: requests that bucket takes right now (at most its burst)
+- `RateLimit-Reset`: seconds until that bucket is full
+
+They describe the principal's read or write bucket when one counted the request, else the address bucket.
+On a `429` they describe the bucket that refused. The login throttle's `429` carries `Retry-After` and no
+`RateLimit-*` (it is another counter). A `429` is never stored by the Idempotency-Key layer (A.3 stores
+2xx only, and the limit answers before the lookup).
+
+**Out of scope.** Banning addresses, limits shared between servers, limiting in the reverse proxy, costs
+per route, limits per token.
 
 ## 11. Discovery
 
@@ -509,6 +578,10 @@ decided. The ADR as a whole stays Proposed until backend and QA review it and th
 - **O2. Token-free mode trusts the whole tailnet: decided, for M1.** With `tailscale serve`, every
   tailnet device counts as the `local` admin principal (§4). Operators who want more set
   `REQUIRE_TOKEN=1`. The question can be revisited with accounts in M2.
+  *Note (2026-12-29, TKT-328, ADR-0017's amendment of that date):* this holds for `tailscale serve` only. Token-free
+  mode now refuses a request that came through any other proxy (a forwarding header, or HTTP/1.0), and one that
+  carries `Tailscale-Funnel-Request`; behind serve the request's `Host` is the `*.ts.net` name, which is the
+  exception.
 - **O3. Who may create projects: decided.** Creating a project needs `write`; deleting one needs
   `admin`. Setting `path` still needs `admin` (§4).
 - **O4. Event retention: decided.** Events are kept forever in v1: no pruning (§7). `410 cursor_expired`
@@ -653,9 +726,11 @@ are frozen; A.6's golden legacy tests pin that order.
 | 1 | Host allow-list; `Origin` on writes (TKT-51) | `403 host_not_allowed` / `403 origin_not_allowed` |
 | 2 | Route match on the path template | `404 not_found` (unknown path, **even without a token**: the route list is public in the spec, so a 404 reveals nothing) |
 | 3 | Method allowed for that path | `405 method_not_allowed` + `Allow` |
+| 3a | Rate limit of the client address (§10 amendment, TKT-111; not on `health`) | `429 rate_limited` + `Retry-After` |
 | 4 | Body framing for POST/PATCH/PUT: `Content-Length` present, not chunked, ≤ 1 MB | `411 length_required` / `413 payload_too_large`. A DELETE without a body is fine. |
 | 5 | `Content-Type: application/json` on POST/PATCH/PUT | `415 unsupported_media_type` |
 | 6 | Authentication: **any `Authorization` header present is checked**, on every route including the token-free `meta`/`openapi`/`health` | `401 unauthenticated` + `WWW-Authenticate: Bearer`. See the rules below. |
+| 6a | Rate limit of the principal, read or write (§10 amendment; not on `health` or the login) | `429 rate_limited` + `Retry-After` |
 | 7 | Scope: route scope, then `admin_fields` | `403 insufficient_scope`; the error names the scope, and the field for a field-level rule |
 | 8 | Query parameters: unknown, duplicated non-repeatable, bad values (`limit`, cursor, dates) | `400 unknown_parameter` / `400 validation_failed` / `400 invalid_cursor` |
 | 9 | `Idempotency-Key` header format | `400 validation_failed` (field `Idempotency-Key`) |

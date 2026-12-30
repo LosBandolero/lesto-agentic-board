@@ -4,6 +4,16 @@
 /** A role, read from a name (people.js FACE_ROLES): id, name pattern (null for "a person"), label, shirt colour. */
 export type Role = [id: string, pattern: RegExp | null, label: string, shirt: string];
 
+/** Who did something, read from an Attribution (api.js actorOf, TKT-320): `label` is the text to show; `account`
+ * says the row is drawn by its principal (a person, or a service token not showing an agent's name); `key`
+ * identifies (the principal when `account`, else the agent's name); `token` names the service token, '' if none. */
+export interface Actor {
+  key: string;
+  label: string;
+  account: boolean;
+  token: string;
+}
+
 /** Who a name is (people.js personOf): the role, the display name ('' when the face says it), the slug. */
 export interface PersonInfo {
   role: Role;

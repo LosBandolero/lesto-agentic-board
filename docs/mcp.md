@@ -201,7 +201,10 @@ it is fixed. The file is read for every request, so a rotated token needs no res
   local path needs `admin`, like backups, tokens and workflows, which no tool touches.
 - The secret is printed **once**. Lesto stores only its hash, and the MCP server never prints, logs or returns it.
 - **One token per MCP server, shared by every agent behind it.** The token's name is recorded as the
-  *principal*, and `actor` still names the agent, so the board shows both (`agents` / `backend-developer`).
+  *principal*, and `actor` still names the agent. With a service token the board shows the agent's name
+  (`backend-developer`) with a small mark for the token; with a person's own token it shows the person first
+  (`bob via backend-developer`). The tools answer with the same text in `author`, `actor` and `created_by`
+  (comments, history, `recent_activity`, `watch_events`, `list_releases`).
 - A revoked, expired or mistyped token is always `401`. It never falls back to token-free mode, even on loopback.
 
 ## Who did it: `actor`

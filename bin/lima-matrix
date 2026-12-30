@@ -28,7 +28,7 @@ MIN_FREE_GIB=40
 export LIMA_HOME=${LESTO_MATRIX_LIMA_HOME:-$HOME/.lima-lesto-matrix}
 
 DISTROS="debian12 ubuntu2404 rocky9 fedora"
-STEPS="install status port health repair uninstall purge"   # the only step names a RESULT line may set
+STEPS="install status port health admin repair uninstall purge"   # the only step names a RESULT line may set
 template_of() {
     case $1 in
         debian12) echo "$TEMPLATES/debian-12.yaml" ;;

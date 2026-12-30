@@ -29,7 +29,8 @@ class OperatingGuide(unittest.TestCase):
                 self.assertIn(anchor, headings)
 
     def test_the_scripts_it_names_exist(self):
-        for script in sorted(set(re.findall(r"\bbin/([a-z][a-z-]+)", self.text))):
+        # a checkout's bin/<script>; /opt/lesto-venv/bin/pip is a venv's own (TKT-310)
+        for script in sorted(set(re.findall(r"(?<!-venv/)\bbin/([a-z][a-z-]+)", self.text))):
             with self.subTest(script=script):
                 self.assertTrue((ROOT / "bin" / script).exists(), f"bin/{script}")
 
@@ -60,7 +61,7 @@ class OperatingGuide(unittest.TestCase):
         self.assertNotIn("systemctl --user stop <unit>", self.text)
 
     def test_never_sends_a_checkout_to_commands_that_only_the_package_has(self):
-        self.assertNotRegex(self.text, r"bin/lesto (service|setup)")
+        self.assertNotRegex(self.text, r"(?<!-venv/)bin/lesto (service|setup)")   # a venv's lesto is the package
         cli = (ROOT / "lesto" / "cli.py").read_text()
         for sub in ("service", "setup", "snapshot", "restore"):
             self.assertIn(f'"{sub}"', cli)

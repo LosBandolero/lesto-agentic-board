@@ -7,8 +7,8 @@ from .history import recent_stmt
 
 class CommentsRepo(Repo):
     def list(self, ticket_id):
-        """[{"id", "author", "body", "created_at"}], oldest first."""
-        return self.rows(select(*read_columns(comments, ("id", "author", "body", "created_at")))
+        """[{"id", "author", "author_principal", "body", "created_at"}], oldest first."""
+        return self.rows(select(*read_columns(comments, ("id", "author", "author_principal", "body", "created_at")))
                          .where(comments.c.ticket_id == ticket_id).order_by(comments.c.id))
 
     def page(self, ticket_id, after_id=None, limit=51):
@@ -35,5 +35,5 @@ class CommentsRepo(Repo):
 
     def recent(self, legacy_since=False, **filters):
         """The newest comments across tickets, for the activity feed (see HistoryRepo.recent)."""
-        cols = read_columns(comments, ("id", "body", "author", "created_at"))
+        cols = read_columns(comments, ("id", "body", "author", "author_principal", "created_at"))
         return self.rows(recent_stmt(comments, cols, comments.c.author, legacy_since=legacy_since, **filters))

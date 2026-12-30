@@ -13,6 +13,562 @@ page.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Added
+- **`install.sh` makes the first admin token when the settings require accounts** (TKT-336; Linux). It made one
+  only for network `all`. Now also on a loopback bind, when the `config.env` the wizard left has
+  `LESTO_AUTH=accounts` (or `LESTO_REQUIRE_TOKEN=1`, or the older `BATON_`/`TICKETING_` spellings): otherwise the
+  `lesto` command and the agents on that machine get 401 until someone makes a token by hand. Interactive: printed
+  once, stored nowhere. `--unattended`: written to `/etc/lesto/admin-token` (created mode 0600 for root before the
+  secret exists; `LESTO_SETUP_TOKEN_FILE` names another file), and only the path is printed. The file is read as
+  the server reads it (with `lesto/configfile.py`, the reader the wizard uses): when a key is there twice the first
+  line counts. Never a second token: not over an existing token file, and (new, also for network `all`) not while
+  the database holds an admin token that is neither revoked nor expired, so `--reconfigure` on a terminal no
+  longer prints another one. For that, **`lesto token list --local` takes `--json`**: one array of objects with
+  `id`, `name`, `scope`, `state`, `created_at`, `expires_at`, `revoked_at`, `last_used_at`, never a secret or a
+  hash. The promise: keys are only added, never renamed or removed; `state` is `live`, `expired` or `revoked`, and
+  a new value is a breaking change. It is a local administrator's command, not part of the HTTP API (which is
+  unchanged). The table for people now says `expired` for a token past its expiry (it said `live`), by the same
+  rule. A public `LESTO_PUBLIC_URL` without a `LESTO_AUTH`
+  line counts as accounts too, as in the server. If the service does not come up on a first install, the message
+  now gives the two commands to run by hand afterwards (the token and the first administrator): a later
+  `install.sh` is a repair and makes neither. Built and tested on macOS with a stand-in for the `lesto` program, then
+  **run on Debian 12 and Ubuntu 24.04** (arm64, local virtual machines, real systemd and root): the token file and its
+  mode, no second token, repair and `--reconfigure`, and the failed-start message behaved as written. Not run on
+  x86_64 or with SELinux enforcing.
+- **A deploy guide for a server with your own domain** (TKT-297): `docs/deploy-public-server.md` takes a Linux
+  server from a DNS record to Lesto as a system service (pip in a root-owned venv first, the release zip as the
+  other route) behind Caddy or nginx with HTTPS, a first admin, users, roles, one token per agent, rate limits and
+  the login lock-out, logs, backups and upgrades. **Followed step by step on Debian 12 and Ubuntu 24.04 (arm64, local virtual machines,
+  real systemd, Caddy and nginx); not yet run on a real server with a real domain** (TKT-298).
+  `docs/operating.md` warns that `basic_auth` in front of Lesto breaks API tokens.
+- **Security events in the change feed** (TKT-248). Changes to accounts now leave a record an admin can read:
+  `account.user_created`, `account.user_updated` (role, disabled or enabled, with the old and new value),
+  `account.password_reset` (with how many sessions ended and how many tokens were revoked),
+  `account.password_changed`, `account.token_created`, `account.token_revoked`, `account.sessions_revoked` and
+  `account.login_burst` (failed logins reached a limit of the login throttle). Each names who did it; the terminal
+  commands (`lesto user ... --local`, `lesto token ... --local`) write them too. No event holds a password, a hash,
+  a token secret or a session id. Read them with `GET /api/v1/events?type=account.login_burst` (or any other
+  filter) and an **admin** token or login: viewers, members and their tokens get the feed without these events.
+  The Telegram notifier and the board's activity panel ignore them. A login burst is written at most once per
+  username or address in 15 minutes and 20 times an hour in all, and it stores the client address: see
+  "Accounts: what an operator should know" in [operating.md](docs/operating.md).
+- **A server from pip** (TKT-310; Linux with systemd). Lesto installed by root into a virtual environment of its
+  own can now be the system service, as the release zip is:
+  `sudo python3 -m venv /opt/lesto-venv && sudo /opt/lesto-venv/bin/pip install lesto`, then `sudo lesto setup`,
+  `sudo lesto service install` and `sudo lesto setup --first-admin`. `lesto setup` and `lesto service install`
+  create the `lesto` account and the directories in `/etc`, `/var/lib` and `/var/log` when they are missing. The
+  unit runs `<venv>/bin/python3 -I -m lesto serve`. In such a venv, `sudo lesto user|db|snapshot|restore` and
+  `sudo lesto token ... --local` run as the `lesto` account, and the client finds the service's port in
+  `/etc/lesto/config.env`. Before root does anything from the venv, `lesto` checks that the venv, its Python and
+  every directory above them belong to root and are not writable by a group or by others, and refuses otherwise:
+  a `pipx`, `uvx`, `pip install --user` or system-Python install cannot be the service, because root would run
+  code another user can change. Commands, upgrade and uninstall:
+  [operating.md, Server from pip](docs/operating.md#server-from-pip). **Run on Debian 12 and Ubuntu 24.04**
+  (arm64, local virtual machines, real systemd; also unit-tested with a pretended machine). Not run on x86_64, with
+  SELinux enforcing, or on a real server.
+- **`lesto service status` says whether the installed unit is current** (TKT-310): `unit: matches this version`,
+  or `unit: differs from this version's (run: sudo lesto service install)`.
+- **The installer asks for the first administrator** (TKT-257). On a first install, and with `--reconfigure`,
+  `install.sh` now asks for a user name (blank skips) and a password, twice and without showing it, right after
+  the health check. The same step by hand: `sudo lesto setup --first-admin`. For scripts:
+  `printf '%s\n' "$PW" | sudo lesto setup --first-admin --admin NAME --password-stdin`. Nothing is asked and
+  nothing is written when a user already exists. The account is written by the service account, never by root,
+  so no database file changes its owner. The password is never an argument, never in an answers file, and never
+  printed or logged; an unattended install creates no user and prints the command instead.
+- **`lesto user ... --local` finds a packaged install by itself** (TKT-257). On an install made with `install.sh`,
+  `sudo lesto user add NAME --admin --local` now runs as the service account, and
+  `sudo -u lesto lesto user add NAME --admin --local` no longer needs `LESTO_DATA_DIR` and `LESTO_CONFIG_FILE`
+  passed by hand: the `lesto` command sets the service's paths for the service account when they are not set.
+  The same holds for `db`, `restore`, `snapshot` and `token --local` run as the service account.
+- **Every user can manage their own API tokens** (TKT-295). Until now only an admin could list, create or revoke
+  tokens. New in the API: `GET/POST /api/v1/me/tokens` and `DELETE /api/v1/me/tokens/{id}`, open to every role. A
+  new token is at most as strong as its user's role (a viewer's is read-only), and only someone signed in to the
+  board can create one: a request that comes with a token is refused (`403 session_required`), so a leaked token
+  can't be used to make more. A user may have 20 live tokens (`LESTO_MAX_TOKENS_PER_USER`).
+- **Sign out everywhere** (TKT-295): `DELETE /api/v1/me/sessions` ends your other login sessions, and an admin ends
+  all of a user's sessions with `DELETE /api/v1/users/{username}/sessions`. Tokens are not touched by either.
+  Admins can list one user's tokens with `GET /api/v1/tokens?user=NAME`.
+- **A password reset can revoke the user's tokens in the same step** (TKT-256). Until now an admin's reset ended
+  the user's sessions but left their API tokens working, and the operating guide told you to revoke them
+  afterwards. Now: `lesto user passwd NAME --local --revoke-tokens`, or `revoke_tokens: true` next to `password`
+  in `PATCH /api/v1/users/{username}`. Password, sessions and tokens change in one transaction. Without the option
+  a reset behaves as before. Service tokens are never touched.
+  Details: [API changelog](docs/api/CHANGELOG.md), [reference](docs/reference.md#api-tokens-tkt-84).
+- **Users and tokens in the web app** (TKT-246). The account menu (your initials) has three new entries. **My
+  tokens**, for every signed-in user: list, create and revoke your own API tokens, and sign out your other devices.
+  A new token's scope is at most your role's and it expires after 30 days, 90 days or 1 year (the default; "never"
+  only for admins). **Users**, for admins: add a user with a one-time password (Generate makes 16 characters that
+  can't be mistaken for each other), change a role, disable or enable, reset a password (also revoking the user's
+  tokens unless you untick it) and sign a user out everywhere. The only admin's role and Disable are switched off,
+  with the reason next to them, and taking your own admin role away asks first. **All tokens**, for admins: every token with its owner, revoke any, create a
+  service token for an agent. A new token and a one-time password are shown once and kept nowhere in the browser;
+  Escape and a click outside don't close that panel: it asks, in the page, first. On an instance without accounts none of this shows.
+- **API rate limits** (TKT-111, ADR-0009 §10). One runaway script or agent can no longer make the board slow for
+  everyone. Each token or signed-in user gets 1200 reads and 300 writes a minute (with a burst of a tenth of that
+  at once), and each client address 6000 requests a minute. Over a limit the answer is `429` with `Retry-After`
+  in whole seconds and code `rate_limited`; nothing was done, and the same request works after the wait. Every
+  counted answer carries `RateLimit-Limit`, `RateLimit-Remaining` and `RateLimit-Reset`. The counters are in
+  memory: no table, nothing written, a restart resets them. Not limited: health, the page and its files, and the
+  `local` caller of a token-free server on loopback. Settings: `LESTO_RATE_READ`, `LESTO_RATE_WRITE`,
+  `LESTO_RATE_ADDR` (a minute; `0` = unlimited) and `LESTO_RATE_LIMIT=off`. The `lesto` CLI and the MCP server
+  show the wait and do not retry. Details: [docs/reference.md](docs/reference.md#rate-limits-tkt-111).
+- **The public address is answered without `LESTO_ALLOWED_HOSTS`** (TKT-296). The host of `LESTO_PUBLIC_URL` joins
+  the Host allow-list by itself. With a public address and no `LESTO_ALLOWED_HOSTS`, the `*.ts.net` default is
+  dropped. A `LESTO_ALLOWED_HOSTS` you set is used as written.
+- **A startup line that says how the server is reached** (TKT-296): `access: public URL ...; bind ...; auth ...;
+  allowed hosts ...; trusted proxies ...` in `server.log`. Three new warnings, in the log and in the board's
+  banner (health's new `warnings` list, `read` scope): a public URL that is not `https`, a network bind without
+  `LESTO_PUBLIC_URL`, and a `LESTO_TRUSTED_PROXIES` network wider than a /24.
+- **`lesto setup` asks for the public web address** (TKT-296) and writes `LESTO_PUBLIC_URL`. Unattended:
+  `LESTO_SETUP_PUBLIC_URL` (left out: the address in `config.env` stays; `none` removes it).
+
+### Security
+- **SECURITY.md says what Lesto is supported for, and what was checked** (TKT-299). The blanket "do not expose it
+  to the open internet" is replaced: a **service install** (the release zip, or pip in a virtual environment made by
+  root), with accounts, behind a TLS proxy with `LESTO_PUBLIC_URL` set, is supported on a public address for a
+  small team; a checkout, `lesto serve` and a pipx install are not. A new section, "What has been checked", says
+  what was run (Debian 12 and Ubuntu 24.04, arm64, local virtual machines) and what was not (x86_64, SELinux
+  enforcing, a real domain, exposure to the internet, the macOS service install, Tailscale itself); there is
+  no independent audit and no multi-factor sign-in. The known limits of the security review, and the shape of proxy
+  that token-free mode cannot see (nginx with `proxy_http_version 1.1`, Caddy with `Host` rewritten and forwarding
+  headers removed), are listed. Documentation only: no code changed. The sentences in this changelog and in the
+  guides that said "not yet run" now say what ran.
+- **A service started without its settings file requires accounts** (TKT-340). **Affected before this change: the
+  pip route (root's venv) when `sudo lesto service install` was run without `sudo lesto setup`**, so that
+  `/etc/lesto/config.env` did not exist: the service started on port 7777 with no `LESTO_AUTH` line, and while it
+  had no user everything that reached the port was the token-free "local admin", a reverse proxy that hides
+  itself included (nginx with `proxy_http_version 1.1`: found on Debian 12 and Ubuntu 24.04 with real systemd).
+  The same held after a `config.env` was deleted. Not affected: an install made by `install.sh` from the release
+  zip (it always runs the wizard first), an install whose `config.env` exists, a checkout, `lesto serve`, pipx.
+  Now a server whose environment names a settings file (`LESTO_CONFIG_FILE`, which the service unit and the
+  macOS service file set) that does not exist runs as with `LESTO_AUTH=accounts`: only the login page, and `401`
+  from the API, with or without users, on the machine and through any proxy. It still starts, so
+  `sudo lesto setup --first-admin` and `sudo lesto token create admin --scope admin --local` work, and it says
+  ``WARNING: no settings file at /etc/lesto/config.env: accounts are required until `sudo lesto setup` has written one``
+  at every start; `lesto service status` repeats it (and shows port 7777, where it used to show 7654 without a
+  settings file) and health lists `settings_file_missing` in `warning_codes`.
+  `LESTO_AUTH=none` in the service's own environment still wins (your explicit choice). `sudo lesto service
+  install` from a venv does not refuse: after "enabled and started" it says that accounts are required and which
+  commands to run, or, for a `config.env` that exists and leaves the board open, prints a `WARNING` with
+  the steps to close it; it exits 0 either way. **Run on Debian 12 and Ubuntu 24.04** (arm64, local virtual machines, real systemd, nginx and Caddy):
+  on the pip route, the board answered `401` on the machine and through nginx (HTTP/1.1, the default HTTP/1.0, and
+  with forwarding headers) and through Caddy with `Host` rewritten; on the zip route, with the settings file
+  deleted, it answered `401` on the machine (the proxies in front of a zip install were run in the runs of the
+  closed default, with `401` as well).
+  Not run on macOS: the service file there is covered by the server tests only.
+- **A new service install is closed until someone signs in** (TKT-335). **Affected before this change: a service
+  install (the release zip, or pip in root's venv) with no user and no public `LESTO_PUBLIC_URL`, behind a reverse
+  proxy or tunnel that hides itself** (nginx with `proxy_http_version 1.1`; Caddy with `Host` rewritten and the
+  forwarding headers removed): an outside visitor was the token-free "local admin", and the check for proxied
+  requests cannot see such a proxy. Not affected: a board with at least one user, with a public
+  `LESTO_PUBLIC_URL`, with `LESTO_AUTH=accounts` or with network `all`. Now `lesto setup` writes
+  `LESTO_AUTH=accounts` into `/etc/lesto/config.env` by default, so from its first start the board shows only its
+  login page and the API answers `401` without a login or a token, whether or not a user exists. Using the board
+  without a login is an explicit answer: `yes` to the wizard's new last question, "Open without a login on this
+  machine only? Only choose this if nothing, no proxy or tunnel, forwards to this port" (default `no`; with a
+  `*.ts.net` public address it names `tailscale serve` and rules out Funnel and every other proxy), or
+  `LESTO_SETUP_ACCESS=local-only` unattended (`accounts` is the other value, case ignored; anything else is exit 2
+  with nothing written; `local-only` is refused with network `all` or a public web address). The wizard's last lines, the
+  first-admin step, the login's `409` and the login page name the commands that work on a service install:
+  `sudo lesto setup --first-admin` for the first person, `sudo lesto token create admin --scope admin --local` for
+  the `lesto` command and agents on the machine (a service token needs no user). **The server is unchanged**, and
+  so are a checkout, `lesto serve` and pipx installs, which never run this wizard: there, set `LESTO_AUTH=accounts`
+  yourself before a proxy or a tunnel points at the board.
+- **A member's agent can no longer post under a name of its choice** (TKT-320). Every change is stored with two
+  names: the signed-in user or the token (checked by the server) and the agent name the client sends in `actor`
+  (not checked: any text). Comments, history, the activity feed, `lesto show`, `lesto activity` and the MCP tools
+  showed the second one alone, so on a board with accounts a member's agent could post as "alice-the-admin". Now
+  a person always comes first: `bob` for what bob did in the browser, `bob via claude` for an agent on a token bob
+  made for himself, with bob's face. A **service token** (made by an admin, belonging to no person) still shows
+  the agent it names, with that agent's face, and gets a small ring after the name whose tooltip names the
+  token; if it names one of your users, or another service token, it shows as `agents via alice`. In `/api/v1`,
+  attribution objects gain `display` with this text and `service` (`principal` and `agent` are unchanged); in the
+  legacy `/api`, a comment's `author` and a history or activity `actor` carry the text. Nothing stored changes. A
+  board without users or tokens shows exactly what it showed before. Still the claimed name alone: Telegram
+  messages and a ticket's `created_by` in the legacy `/api`.
+- **A member or viewer can no longer create a token that never expires** (TKT-318, low; found by the TKT-249
+  acceptance pass). The web app offered "never" to admins only and the deploy guide said so, but the API took a
+  member's or viewer's `POST /api/v1/me/tokens` with no `expires_at`, or with one up to ten years ahead. Now a
+  member or viewer must set an expiry, at most 366 days ahead (`400 validation_failed` on `expires_at` otherwise:
+  "members and viewers must set an expiry, at most 366 days ahead"); the form's 30 days, 90 days and one year pass.
+  Admins keep the old rule for their own tokens (no expiry, or at most 3650 days). Not changed: tokens an admin
+  creates with `lesto token create` or `POST /api/v1/tokens`, for a service or for a user, and tokens that exist
+  already. The **New token** form says under the expiry choices that a member's or viewer's token lasts at most
+  one year, goes by the user's role as the server does, and refuses a "never" it did not offer with a sentence
+  instead of sending it. Also fixed on the way: an `expires_at` of the right shape that is no date
+  (`2027-13-01T00:00:00Z`) answered `500` on both token routes; it is a `400` now. Details in the
+  [API changelog](docs/api/CHANGELOG.md).
+- **Portrait photos and the list of who has one need a login once the board has accounts** (TKT-327, found by
+  the security review of this release). With portrait photos configured (`LESTO_FACES_DIR`), anyone who could
+  reach the board, signed in or not, could fetch `/static/faces/<name>.jpg` and read from `/api/v1/meta` (and
+  `/api/meta`) which names have a portrait and every workflow's status labels, also on a server whose public
+  address requires a login for everything else. Now, wherever a login or a token is required, a portrait needs
+  the session cookie or a token (any role, any scope; `401` otherwise, the same for every name, so names can't
+  be probed), and `/meta` keeps its shape but returns an empty `ui.photos` and `ui.status_labels` to a caller
+  without credentials. A session that still holds a one-time password gets neither. Served portraits are marked
+  `Cache-Control: private` with `Vary: Cookie, Authorization`, so a proxy cache can't hand one to the next
+  visitor, and `Cross-Origin-Resource-Policy: same-origin`. The version and the build stay public. A board
+  without user accounts (token-free mode) is unchanged.
+- **Creating and revoking tokens in a loop no longer grows the database** (TKT-326, medium; found by the TKT-249
+  review). The limit of 20 tokens per user counted only live tokens, and a revoked or expired token was kept for
+  ever. Any signed-in user, a viewer too, could create and revoke tokens as fast as the write rate limit allows
+  (about 216,000 rows a day); with 50,000 such rows every token create took 0.4 s while all other writes waited,
+  and the token lists slowed down too. Now, when a user creates a token (`POST /api/v1/me/tokens`, **My tokens**
+  in the board), that user's revoked and expired tokens beyond the 20 most recent are deleted in the same
+  transaction. A user has at most 20 live tokens of their own plus 20 dead ones after a create. Live tokens,
+  other users' tokens and service tokens are never deleted, and a refused create deletes nothing. The
+  `account.token_created` and `account.token_revoked` events are kept, so an admin can still see who had which
+  token and when it was revoked; see "Accounts: what an operator should know" in
+  [operating.md](docs/operating.md). Events are not pruned: a signed-in user can still add events at the write
+  rate limit, as with comments. No schema change.
+- **A board without users no longer lets in everyone a reverse proxy forwards** (TKT-328, found by the security
+  review of this release; [ADR-0017](docs/adr/0017-user-accounts-sessions-and-roles.md), amendment of
+  2026-12-29). Token-free mode (a loopback bind, no user account yet) treats a request without credentials as the
+  admin, because it is meant for programs and people on the machine itself. A reverse proxy on the same machine
+  also connects from 127.0.0.1, and when `LESTO_PUBLIC_URL` was forgotten and the proxy rewrote the `Host` header
+  (nginx does by default), every visitor from the internet was that admin, with nothing in the log. Now a request
+  without credentials that looks proxied is refused: `401`, "this request came through a proxy, so it is not
+  treated as this machine's user: set LESTO_PUBLIC_URL to the board's address and make the first admin". It
+  looks proxied when it carries `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`,
+  `X-Forwarded-Server`, `Forwarded`, `X-Real-IP`, `Via`, `CF-Connecting-IP` or `True-Client-IP`, or when its
+  request line is not HTTP/1.1 (nginx's plain `proxy_pass` speaks HTTP/1.0). `tailscale serve` keeps working:
+  a request whose `Host` is the board's `*.ts.net` name is still let in (only the name in `LESTO_PUBLIC_URL` when
+  that is a `*.ts.net` address), but never one that Tailscale Funnel marked as coming from the internet. The
+  server log says it once an hour (`WARNING: a request that looks proxied ...`), and health shows a warning with
+  the code `proxied_requests_refused`. **This is a safety net, not a guarantee:** a proxy that adds none of these
+  headers, speaks HTTP/1.1 and rewrites `Host` to `127.0.0.1` cannot be told from a local program. Set
+  `LESTO_PUBLIC_URL` and create users before a proxy goes live.
+- **What the server creates is private to its account** (TKT-329). Started under the usual umask 022, a pipx or
+  checkout install made its data directory `0755` and the database and its snapshots `0644`, so another user of
+  the same machine could read the password, session and token hashes in them. The server, and `lesto snapshot`,
+  `lesto restore`, `lesto db` and `lesto user|token ... --local`, now set umask `077` before they create
+  anything: a new data directory and its folders are `0700`; a new database, snapshot, export and mirror copy
+  `0600`. `LESTO_UMASK` (octal, for example `027`) replaces the default. The installer's service already ran with
+  `UMask=0077` and is unchanged. **Existing folders and files are never chmod'ed.** A data directory that was
+  there before and lets other users in is reported instead: one line in `server.log` at each start with the
+  `chmod` to run, a banner on the board, and `data_dir_open` in `warning_codes` of `GET /api/v1/health`.
+- **Service tokens can't take a reserved name** (TKT-330). `POST /api/v1/tokens` and
+  `lesto token create NAME --local` accepted `web`, `system` or `anonymous` as the name of a service token, which
+  then showed as the principal in history and events as if the board itself had acted; usernames already refused
+  those names. They are now refused for a service token too, in any case (`400 validation_failed` on `name`), from
+  the same list. Tokens that already have such a name keep working.
+- **A server started with `LESTO_TEST_SEAMS=1` says so** (TKT-330). That setting is for the test suite: with
+  `LESTO_TEST_FAST_HASH=1` it makes password hashes weak. The server now logs
+  `WARNING: LESTO_TEST_SEAMS is set: test-only behaviour is on; never set it on a real instance` at startup, shows
+  it in the board's banner, and lists `test_seams` in `warning_codes` of `GET /api/v1/health`.
+- **A server with a public address is closed from its first start** (TKT-296). Behind a reverse proxy on the same
+  machine every visitor reaches Lesto from 127.0.0.1, so a fresh install with no user account yet treated anyone
+  who found the address as the admin. Now, when `LESTO_PUBLIC_URL` names a public address, a login or a token is
+  required before the first user exists: every API call answers `401`, and the login page says that the first
+  account is made at the terminal (`lesto user add NAME --admin --local`). There is no web page that creates the
+  first admin, on purpose. "Public" means any host that is not loopback (`localhost`, `*.localhost`, `127.x`,
+  `::1`) and not a Tailscale name (`*.ts.net`); a value that is not an `http(s)://` URL counts as public too.
+  `LESTO_AUTH=none` together with such an address stops the server at startup with a message.
+- **Three hardenings for a board on a public address** (TKT-258, ADR-0017 amendment of 2026-12-29).
+  - *Another port, or plain http, on the board's own name no longer passes as the board.* Where a browser sends
+    no `Sec-Fetch-Site` header, a login or a change made with the session cookie needs an `Origin` that matches
+    by scheme, host and port: the address in `LESTO_PUBLIC_URL`, or an allowed host with the request's own
+    scheme and port. Until now only the host was compared.
+  - *A flood of logins can no longer hold the server's threads.* A login that finds every password-hash slot
+    busy (`LESTO_HASH_CONCURRENCY`) waited up to 15 seconds; it now waits 2, then gets `503` with
+    `Retry-After: 1`, and `server.log` says how many were turned away (the first at once, then a count a minute).
+  - *An insecure address is named.* When people reach the board over a network and `LESTO_PUBLIC_URL` is not an
+    `https://` address, the session cookie has no `Secure` flag and is not bound to the host. The server already
+    warned at startup and on the board (TKT-296); `GET /api/v1/health` now also lists the code
+    `insecure_public_url` in a new `warning_codes` field (`read` scope), for monitoring. The warning now also
+    covers a network bind whose `LESTO_PUBLIC_URL` is a loopback address or not a URL. Lesto still does not
+    trust `X-Forwarded-Proto`, and still starts.
+- **A stranger can no longer lock a known username out of the login** (TKT-294, ADR-0017 amendment). Before, five
+  wrong passwords for a name, from anywhere, blocked that name for everyone for up to 15 minutes. Now wrong
+  passwords block only the address they come from: 5 for one name from one address, or 20 from one address in
+  all, within 15 minutes (30 seconds, doubling to 15 minutes, as before). Guessing at one name from many
+  addresses is held to no more than about 16 passwords a minute by a per-username slow lane that makes further
+  tries wait at most 10 seconds after the latest wrong guess and never locks (TKT-324). A browser that has signed in as the user before skips the slow lane (a new
+  `lesto_dev` device cookie, signed with a key in `device.key` in the data dir), and so does an address in the
+  new setting `LESTO_LOGIN_ALLOW`; both are also let past the limit of 20 per address (TKT-325). Unknown usernames are counted and answered exactly like known ones. When a
+  limit is reached the log gets one `login burst: ...` line. What is left is in
+  [SECURITY.md](SECURITY.md) and the [operating guide](docs/operating.md) ("Lock-out recovery").
+
+### Fixed
+- **The steps an installer refusal prints can be pasted as they are** (TKT-338; Linux). `install.sh` and
+  `uninstall.sh` printed each step of a refusal with a remark in brackets on the same line, so pasting the line
+  into a shell was a syntax error, and two steps were words, not commands. Each step is now a command on a line of
+  its own, with a `#` line above it that says what it is for (and holds no character a shell acts on). The last
+  step is the same script again with the options it was run with (`sudo bash /path/install.sh --unattended --yes`),
+  "check" is `ls -l /usr/local/bin/lesto`, and "move it away" is `sudo mv /usr/local/bin/lesto /usr/local/bin/lesto.old`
+  (`.old.1`, `.old.2` ... when that name is taken). An answers file is printed by its full path.
+  A script that matched the old lines (`  1. sudo ... service uninstall`) must match the new ones.
+- **`install.sh` and `uninstall.sh` leave a pip install's service alone** (TKT-333; Linux). On a machine whose
+  service was installed from a pip virtual environment (`sudo lesto service install` from `/opt/lesto-venv`, the
+  route of TKT-310), the zip's `install.sh` replaced that service file with its own and pointed
+  `/usr/local/bin/lesto` at `/opt/lesto`; with the venv's service still running it copied the program, repointed
+  the command and only then stopped at the wizard. `uninstall.sh` removed the venv's service file when
+  `/opt/lesto` was missing or broken, and `uninstall.sh --purge` deleted `/var/lib/lesto` and `/etc/lesto` under
+  the running service. Both read only the words of the marker in the service file's first line, which the two
+  routes share. They now read the path in it: on anything but the zip's own line (`/opt/lesto`), and when
+  `/usr/local/bin/lesto` is a link to anything but `/opt/lesto/bin/lesto`, `install.sh` refuses with exit 2
+  before it stops, copies or links anything, with `--dry-run` too, and says what to run; `uninstall.sh` refuses
+  the same way on a venv's service file. A service file that is a symbolic link is never taken for the zip's own,
+  whatever its target says. And `uninstall.sh --purge` refuses (exit 2, nothing deleted) while
+  `/usr/local/bin/lesto` is a file, or a link to somewhere outside `/opt/lesto`: it may be the command of a pip
+  install that uses the same data. A plain `uninstall.sh` leaves that path alone and goes on, as before. Found by the install tests on Debian 12 and Ubuntu 24.04 (TKT-298). Tested on a
+  fake root on macOS, and **run on Debian 12 and Ubuntu 24.04** (arm64, local virtual machines, real systemd) with
+  `packaging/lima/guest-pip-smoke.sh`.
+- **A server from pip: five messages that misled after the first install** (TKT-334; found by the run on Debian 12
+  and Ubuntu 24.04).
+  - `sudo lesto service install` from a venv said "enabled and started" without looking. It now asks
+    `systemctl is-active` twice, 2 seconds apart, and when the service is not up prints
+    `enabled; started, but NOT running`, with `journalctl -u lesto.service` and the log's path, and exits 1. The
+    unit stays installed; nothing is rolled back. On success it adds one line: systemd has answered, not the
+    board yet, so `lesto service status` or the health URL is the proof. The release zip's install is unchanged (`install.sh` waits for
+    the health answer itself), and so is macOS.
+  - `sudo lesto service uninstall` (Linux) now prints a second line with what it kept: `/var/lib/lesto`,
+    `/etc/lesto`, `/var/log/lesto`, the account `lesto` and the program's folder.
+  - When the port is taken, a packaged install's log said "Use bin/restart", a file it does not have. The line
+    now names `sudo lesto service restart` on an install from the zip or from pip in a venv, `bin/restart` in a
+    checkout, and no command elsewhere. The terminal's "already running" hints follow the same rule.
+  - `pip install` run from a root shell with `umask 077` left packages the service account could not read, and
+    the server blamed the PostgreSQL driver's version ("psycopg (unknown version) is not usable"). `lesto setup`
+    and `lesto service install` now refuse when the service account cannot read a file or enter a directory of
+    the venv, and print the fix: `sudo chmod -R go+rX /opt/lesto-venv`. No other command asks this. The server's log
+    line now ends with the `PermissionError` and the same command.
+  - The guides now say: never run `sudo python3 -m lesto` (or any `sudo python`) from a directory others can
+    write. Python imports a `lesto/` folder found there, as root, before any check; use `sudo lesto`. The warning
+    about a `/usr/local/bin/lesto` link that leads elsewhere says it too.
+- **The login's slow lane waits 10 seconds, as it says** (TKT-324). After more than 10 wrong passwords for one
+  username in a minute, a sign-in for that name from a new device was refused for about 60 seconds while the
+  answer said "Try again in 10 s". The wait is now counted from the latest wrong guess: at most 10 seconds, and
+  `Retry-After` is exact. What stays, and the owner accepted (2026-12-29): while someone keeps guessing at a
+  name, a new device is still refused almost every time, and is back to normal 10 seconds after the guessing
+  stops; one name can take no more than about 16 guesses a minute (it was about 11). Browsers that have signed
+  in as the user before, addresses in `LESTO_LOGIN_ALLOW`, open sessions and API tokens were and are not affected.
+- **Failed logins from a shared address no longer shut out the people who already use Lesto there** (TKT-325).
+  Twenty failed logins from one address block every new sign-in from it for 30 seconds, doubling to 15 minutes.
+  That block also stopped browsers that had signed in before, so one person or one script behind an office NAT,
+  a guest wifi or a VPN exit could keep the whole team out with 21 requests. Now a browser that has signed in as
+  the user before (the device cookie, valid and for that very name) and an address in `LESTO_LOGIN_ALLOW` are let
+  past the address block, and their own wrong passwords are not counted towards it. The limit of 5 wrong
+  passwords for one name from one address holds for everyone, cookie or not. Password guessing over many names
+  from one address is blocked as before: it has no device cookie for the names it tries. **Not solved:** a new
+  device behind a blocked shared address still waits; for an office or VPN address you know, set
+  `LESTO_LOGIN_ALLOW`.
+- **The login page no longer repeats itself when it asks you to wait** (TKT-260). It showed "Too many failed
+  attempts. Too many failed attempts; try again in 30 s." The server now sends one message, "Too many sign-in
+  attempts. Try again in 30 s.", and the page shows it as it is.
+- **`server.log` stays readable by the service's group after a rotation** (TKT-323). On a Linux service install
+  the unit runs with `UMask=0077`, so the `server.log` the server created after its first rotation (at 5 MB) was
+  mode 0600 instead of the documented 0640, and someone in group `lesto` could no longer read it. The server now
+  sets 0640 on every `server.log` it creates, whatever the umask. A file that already exists keeps its mode.
+- **`HEAD` requests are answered on `/api/v1`** (TKT-319). The documentation called `HEAD` a counted read, but
+  every `HEAD` answered `501`, so a proxy health check or an uptime monitor that probes with `HEAD` (HAProxy's
+  `httpchk` does by default) saw the board as down. `HEAD` on `/api/v1/...` now answers like the `GET` of the same
+  path, without the body: same status, same headers, same token or login, counted as one read. Use
+  `HEAD /api/v1/health` (or `GET`) for a health check: no token, never limited. The legacy `/api` and the board's
+  own pages and static files still answer `HEAD` with `501`.
+
+### Upgrading
+- **A service without `/etc/lesto/config.env` (TKT-340).** Nothing to do for an install whose
+  `/etc/lesto/config.env` exists, whatever it says: it behaves as before, and if it has no `LESTO_AUTH=accounts`
+  line it is as open as it was (see the TKT-335 note below for how to close it; `sudo lesto service install`
+  from a venv now warns about it). Nothing to do for a checkout, `lesto serve` or pipx either. **If your service
+  runs without that file** (pip route, `lesto setup` never run; check with `ls /etc/lesto/config.env` or
+  `lesto service status`), the board requires a login after the upgrade and restart, and programs that used it
+  without a token get `401`: run `sudo lesto service stop`, `sudo lesto setup` (it writes the file; the service was
+  on port 7777, so answer 7777 to keep the address), `sudo lesto service start`, `sudo lesto setup --first-admin`, and
+  `sudo lesto token create admin --scope admin --local` for the `lesto` command and agents on the machine. If you
+  start a checkout or `lesto serve` from a unit or plist of your own that sets `LESTO_CONFIG_FILE` to a file that
+  does not exist, the same applies: create the file (it may be empty) or remove the variable. To keep such a
+  board open without a login on purpose, set `LESTO_AUTH=none` in the service's environment.
+- **The first admin token (TKT-336).** Nothing to run, and an upgrade or a repair of an existing install makes no
+  token, whatever its `config.env` says: the step runs only in a run that runs the wizard (a first install, or
+  `--reconfigure`). If you add `LESTO_AUTH=accounts` to an existing install by hand, make the token yourself first:
+  `sudo lesto token create admin --scope admin --local`. An unattended install script that expected no
+  `/etc/lesto/admin-token` on a loopback install will now find one when the settings require accounts; it is
+  root's, mode 0600, and `uninstall.sh --purge` removes it with `/etc/lesto`.
+- **Scripts that read the installer's refusal steps (TKT-338).** The numbered lines changed shape: the number is
+  now on a `#` line and the command stands alone on the next line. Nothing to do unless you parse them.
+- **Zip and pip on one machine (TKT-333).** Nothing to run for an install made by one route only. If
+  `install.sh` now refuses with "installed from a pip virtual environment", choose: to stay on pip, upgrade with
+  `sudo /opt/lesto-venv/bin/pip install --upgrade lesto` and `sudo lesto service restart`; to move to the zip,
+  run `sudo /opt/lesto-venv/bin/lesto service uninstall` (the data stays), `sudo rm /usr/local/bin/lesto`, then
+  `install.sh` again. `install.sh` also refuses now when `/usr/local/bin/lesto` is a link you made to somewhere
+  else than `/opt/lesto/bin/lesto` (it used to repoint it without a word): remove the link, or keep it and do not
+  install the zip. `uninstall.sh --purge` refuses for such a link or file too: remove it (`sudo rm
+  /usr/local/bin/lesto`) if nothing uses it, then run it again. **If you ran an older `install.sh` over a pip install**: when it finished, the machine is a
+  normal zip install on your data and nothing needs doing (the venv is unused: remove it when you like); when it
+  stopped at the wizard ("a Lesto server is running"), the service is still the venv's but `sudo lesto` runs the
+  zip's program: put the command back with `sudo ln -sfn /opt/lesto-venv/bin/lesto /usr/local/bin/lesto` and
+  remove `/opt/lesto` (`sudo rm -rf /opt/lesto`), or move to the zip as above. (This repair of a half-switched
+  machine is written from the report of the bug; it has **not been run**.)
+- **A server from pip (TKT-334).** Nothing to run, no schema change. Two things can newly stop a command that
+  passed before. `sudo lesto service install` and `sudo lesto setup` refuse, with exit 2 and nothing changed,
+  when the `lesto` account cannot read a file of the venv: run the printed
+  `sudo chmod -R go+rX /opt/lesto-venv`, and run `pip` with `umask 022` from then on. The data commands
+  (`sudo lesto snapshot`, `restore`, `db`, `user`, `token --local`) and `lesto service start`, `restart`, `stop`
+  and `uninstall` are unaffected: they never refuse for an unreadable file. And a script that runs
+  `sudo lesto service install` from a venv now gets exit 1 when the service is not running 2 seconds after its
+  start (the unit is installed and enabled all the same), and the command takes those 2 seconds longer. A script
+  that reads the output of `lesto service install` or `uninstall` finds one more line. Installs from the release zip, checkouts
+  and macOS: no change, except the wording of the "already running" log line on a zip install.
+- **A service install from an earlier release stays as open as it was: close it yourself (TKT-335).** The upgrade
+  does not touch `/etc/lesto/config.env` and does not run the wizard, so nothing changes at the upgrade and no
+  running board is locked. If that file has no `LESTO_AUTH=accounts` line, no public `LESTO_PUBLIC_URL` and the
+  board has no user, it is still open without a login to everything that reaches its port on the machine,
+  including a reverse proxy or a tunnel. If agents use it without a token, make their token first
+  (`sudo lesto token create NAME --scope write --local`, then `LESTO_TOKEN` or `LESTO_TOKEN_FILE`), then
+  set `LESTO_AUTH=accounts` in `/etc/lesto/config.env`: **if the file has a `LESTO_AUTH` line (for example
+  `LESTO_AUTH=none`), change that line; a line appended after it is ignored, because the server takes the first
+  line of a key.** If it has none, add the line. Then `sudo lesto service restart` and
+  `sudo lesto setup --first-admin`. Running `sudo lesto setup` again does the same when you answer `no` to its
+  last question; on a file that leaves the board open the wizard warns first and that question has no default
+  (Enter asks again: type `yes` to keep it open or `no` to close it). `install.sh --reconfigure --unattended` without `LESTO_SETUP_ACCESS` also keeps it and warns on stderr.
+  **A board that has a user, a checkout and a pipx install: nothing to do, nothing changes.** Scripts that install
+  unattended and then use the board without a token must now either create one or set
+  `LESTO_SETUP_ACCESS=local-only`.
+- **Who is shown (TKT-320).** Nothing to run, no schema change, nothing stored is rewritten. **A board without
+  users or tokens: nothing changes.** **A board whose agents write through a service token** (for example one
+  shared `agents` token): names, faces and portraits stay as they are, in the board, the CLI and the MCP tools;
+  the board adds a small ring after such a name, and a service token that names a user or another service token shows as
+  `agents via NAME`, for old changes too. **Agents that run on a person's own token** (My tokens) read
+  differently after the upgrade, old changes included: "claude" becomes "bob via claude" with bob's face, and
+  the feed's "who" filter lists bob.
+- **Your own tokens' changes are yours (TKT-320).** What an agent did with a token you made for yourself no
+  longer counts as unread for you: no badge on the Activity button and no highlight on the card, as for what you
+  do in the browser. Changes made through a service token still count.
+- Scripts (TKT-320): the legacy `/api` returns `author` / `actor` as "bob via claude" for agents on a person's
+  token, so a comparison with the agent's name alone stops matching there; read `agent` from `/api/v1` instead.
+  `/api/v1` clients that validate answers against a strict copy of the old schema need the new OpenAPI document
+  (`display` and `service` are new keys on attribution objects).
+- Token expiry for members and viewers (TKT-318): nothing to run, no migration. No token is revoked or changed by
+  the upgrade: a never-expiring token a member or viewer created before it keeps working, and so does one of a
+  former admin. If you want them gone, an admin opens **All tokens** in the account menu, looks for the tokens of
+  members and viewers that say "Never expires", revokes each there (or with `lesto token revoke ID`) and asks its
+  user to create a new one in **My tokens**. A script that calls `POST /api/v1/me/tokens` as a member
+  or viewer must send `expires_at`, at most 366 days ahead.
+- **Portraits behind the login (TKT-327). Affected: a board that has user accounts (or otherwise requires a login)
+  and uses portrait photos.** After the upgrade someone who is not signed in no longer gets the photos or the
+  list of names; they see nothing new, because the board already sends them to the login page. A signed-in
+  person sees the portraits as before, and so does every script or agent that sends its token (for example the
+  agents' shared token): any valid session or token is enough, whatever its role or scope. A script that fetched
+  `/static/faces/...` or read `photos` from `/meta` **without** a token must now send one. Nothing to run. A
+  board with no user account is not affected.
+- Dead tokens (TKT-326): nothing to run, no migration. Nothing is deleted at the upgrade itself. The first time a
+  user creates a token after it, that user's revoked and expired tokens beyond the 20 most recent are deleted, and
+  **My tokens**, **All tokens**, `GET /api/v1/tokens` and `lesto token list` stop showing them. If you want a list
+  of every token there ever was, save `lesto token list --local` before upgrading; afterwards the record is the
+  `account.token_created` and `account.token_revoked` events (written since TKT-248, so tokens revoked before
+  that release have no event). A script that tells a revoked token by the text of the `401` should not: a deleted
+  token answers `invalid token`.
+- **Token-free mode behind a proxy (TKT-328). Affected: a board with no user account that people reach through a
+  reverse proxy other than `tailscale serve`** (nginx, Caddy, Apache, a tunnel) while `LESTO_PUBLIC_URL` is unset
+  or names a loopback or `*.ts.net` address. It was open to everyone the proxy let in; after the upgrade those
+  requests get `401` "this request came through a proxy". To fix it: set `LESTO_PUBLIC_URL` to the address people
+  open, restart, and create the first admin with `lesto user add NAME --admin --local` (packaged install:
+  `sudo lesto setup --first-admin`); scripts and agents then need a token. Not affected: a board behind
+  `tailscale serve` opened by its `*.ts.net` name (if `LESTO_PUBLIC_URL` is set to a `*.ts.net` address it must
+  be the name people open), any board that already has a user or requires accounts, and programs on the machine
+  itself: the CLI, the MCP server, curl, a browser at `http://127.0.0.1:<port>` or `http://localhost:<port>`.
+  Also affected, rarely: a local script without a token that speaks HTTP/1.0 (`curl -0`, ApacheBench `ab`, a
+  hand-written `nc` request) or sends `X-Forwarded-*` or `Via` itself, and a client whose `http_proxy` setting
+  sends requests for `127.0.0.1` through a local proxy: use HTTP/1.1 without those headers, set
+  `no_proxy=127.0.0.1,localhost`, or use a token. `/api/v1/health` and `/api/health` still answer everyone.
+- The deploy guide (TKT-297): documentation only, nothing to do.
+- File modes (TKT-329), for a checkout, pip or pipx install (the installer's service: nothing changes, nothing to
+  do). Nothing that exists is touched: your data directory, `lesto.db`, `config.env` and the snapshots you have
+  keep their modes. From this version on, new snapshots, exports and mirror copies are `0600` and new folders
+  `0700`. If your data directory is `0755` (the default until now), the board shows a banner and `server.log`
+  one line at each start until you run `chmod 700 <data dir>`; no restart is needed after it. If another account
+  reads the snapshots or the mirror folder (a backup job under its own user, a shared NAS folder), set
+  `LESTO_UMASK=027` (group) or `022` (as before) in `config.env` before the upgrade. A monitor that expects
+  `warning_codes` to be empty will see `data_dir_open` until then.
+- The log's mode (TKT-323): nothing to do. A `server.log` that is 0600 today stays so until its next rotation;
+  to open it to the group at once: `sudo chmod 640 /var/log/lesto/server.log`. Rotated files (`server.log.1`...)
+  keep the mode they have. Outside a service install a `server.log` the server creates is now 0640 under every
+  umask (it was 0640 under the usual 022 already, and never readable by others).
+- Reserved token names and the test-seams warning (TKT-330): nothing to do. A script that creates a service token
+  named `web`, `system` or `anonymous` now gets `400`; pick another name. To see whether you have such a token:
+  `lesto token list` (admin). It keeps working; replace it when convenient. `LESTO_TEST_SEAMS` should not be
+  in any `config.env` or unit: if the new warning appears, remove it and restart.
+- `HEAD` on `/api/v1` (TKT-319): nothing to do. If a monitor or proxy check probes `/` or `/api/health` with
+  `HEAD`, it still gets `501`: point it at `/api/v1/health`.
+- A server from pip (TKT-310): nothing to do on an install made by `install.sh`; its unit is written byte for byte
+  as before. Three things changed for everyone else. (1) The refusal of `lesto service install|start|restart`
+  outside a server install has new wording. (2) As root, `lesto service stop` and `lesto service uninstall` are
+  now refused too from an install that cannot be a service (pipx, a checkout); the message gives the command that
+  does it by hand (`sudo systemctl stop lesto.service`; to remove: `sudo systemctl disable --now lesto.service;
+  sudo rm /etc/systemd/system/lesto.service; sudo systemctl daemon-reload`). (3) `sudo lesto setup` from such an install
+  is refused before it asks anything; it used to fail at the end for want of the service account. A unit written
+  by one install (the zip's, or a venv's) is never rewritten by another: uninstall it from its own install first.
+  The installed `lesto` and `lesto mcp` (not a checkout's) now use the port in `/etc/lesto/config.env` when that
+  file exists and no `LESTO_URL` is set: a pipx user on a machine that also runs the service reaches the service,
+  not port 7777. Set `LESTO_URL` (for example `http://127.0.0.1:7777`) to talk to another server.
+- **Behind a TLS proxy, set `LESTO_PUBLIC_URL=https://...` if it is not set** (TKT-258). Current browsers are not
+  affected either way. An older browser (one that sends no `Sec-Fetch-Site`, such as Safari before 16.4) can
+  then no longer sign in or save changes through an https proxy, Tailscale Serve included, unless
+  `LESTO_PUBLIC_URL` is the https address people open: Lesto never learns from the proxy that the page was
+  https. The same holds for a proxy that rewrites the `Host` header or serves the board on an unusual port.
+- **A script that signs in with a password** (not a token) and sends an `Origin` header must send the address it
+  connects to, port included, for example `Origin: http://127.0.0.1:7777`. Scripts with a token need no change.
+- A client that retries on `503` after a login may see it sooner (after 2 seconds, not 15) and with
+  `Retry-After: 1`. No setting changed its name or default.
+- **If `LESTO_PUBLIC_URL` is a public address and the instance has no user account**, the board stops being
+  token-free at this upgrade: requests without a login or a token get `401`. Create the first admin at the
+  terminal (`lesto user add NAME --admin --local`) and give scripts and agents a token
+  (`lesto token create NAME --scope write --local`). Nothing changes when the address is a `*.ts.net` or loopback
+  name, when `LESTO_PUBLIC_URL` is unset, or when the instance already has a user.
+- **If `config.env` has `LESTO_AUTH=none` and a public `LESTO_PUBLIC_URL`**, the server refuses to start. Remove
+  the `LESTO_AUTH` line.
+- **If `LESTO_PUBLIC_URL` is not an `http://` or `https://` URL** (for example a bare `board.example.com`), it now
+  counts as public: write the full `https://...` address.
+- With a public `LESTO_PUBLIC_URL` and no `LESTO_ALLOWED_HOSTS`, `*.ts.net` names are no longer answered. If the
+  same server is also opened through Tailscale Serve, set `LESTO_ALLOWED_HOSTS=*.ts.net`.
+- Security events (TKT-248): nothing to run and no schema change. Account changes made before the upgrade have no
+  events; the feed starts recording them with this version. If you run a script or bot on the feed with an
+  **admin** token, it now also receives `account.*` events: clients that skip unknown types (as the API asks) need
+  no change, and one that should not see them can use a `read` or `write` token. On a server with a public
+  address, `account.login_burst` events hold client IP addresses, which are personal data: they stay in the
+  database and its snapshots like the rest of the feed.
+- The first administrator (TKT-257): nothing to do on an existing install. An upgrade or a repair with `install.sh`
+  does not ask for one; `--reconfigure` does, when no user exists. If you create the first user this way on an
+  install that worked without a login until now, the board starts asking for a login and scripts need a token
+  (`lesto token create ... --local`), exactly as after `lesto user add`. `lesto setup` now refuses arguments it
+  does not know without repeating them.
+- Own tokens and password resets (TKT-295, TKT-256): nothing to do. No schema change, and existing tokens,
+  sessions and routes behave as before. The web app's users and tokens dialogs (TKT-246) need nothing either:
+  they are in the account menu after the update, once you are signed in. A password reset
+  still leaves the user's tokens alone unless you add `--revoke-tokens` (or `revoke_tokens: true`); if your own
+  runbook says "reset, then revoke the tokens", it can now be one command. The new setting
+  `LESTO_MAX_TOKENS_PER_USER` is optional (default 20); it limits only tokens users create for themselves.
+- Rate limits (TKT-111): nothing to run, and no schema change. The limits are on from the first start of this version on every server
+  that asks for a token or a login; a token-free server on loopback is not limited for its local caller.
+- **One token shared by many agents has one budget**: 300 writes a minute, 30 at once. If such a token's agents
+  see `429 rate limit reached for write requests`, raise `LESTO_RATE_WRITE` (and `LESTO_RATE_READ`) in
+  `config.env` and restart, or give the agents tokens of their own.
+- **Behind a reverse proxy**, make sure it sends `X-Forwarded-For` and that its address is in
+  `LESTO_TRUSTED_PROXIES` (loopback is by default). Otherwise all its clients count as one address and share the
+  6000 a minute.
+- A script that writes in bulk should wait `Retry-After` seconds on a `429` and send the request again.
+- Nothing to run, no schema change. The first successful login after the upgrade creates `device.key` (32 bytes,
+  mode 600) in the data dir; the user Lesto runs as must be able to write there, as it already does. It is not part
+  of snapshots and does not need a backup.
+- Everyone's first login after the upgrade sets the device cookie. Until then a browser counts as a new device,
+  which matters only while someone is guessing at that username.
+- If people reach Lesto through a reverse proxy on another machine, make sure it is in `LESTO_TRUSTED_PROXIES` and
+  sends `X-Forwarded-For`. Otherwise every login counts as coming from the proxy's address, and five wrong
+  passwords for a name there block that name for everyone behind it, as before this change.
+- Optional: `LESTO_LOGIN_ALLOW=203.0.113.0/24,198.51.100.7` in `config.env` for your office or VPN exit.
+- If your team shares one address (an office, a VPN exit), add it to `LESTO_LOGIN_ALLOW` so failed logins from
+  it can never block a colleague's first sign-in (TKT-325). **`LESTO_LOGIN_ALLOW` now does more than before:** an
+  address on it is never blocked as an address, so from it only the limit of 5 per name bounds password
+  guessing. If you set it already, check that it lists only networks you trust. Nothing to run, no schema change.
+- The slow lane's shorter wait (TKT-324) needs nothing: no setting, no schema change, and the `429` answer keeps
+  its shape. A script that waits `Retry-After` seconds after a `429` from the login now gets in on its next try
+  unless the guessing went on meanwhile.
+- Scripts that sign in: a login now answers with two `Set-Cookie` headers. The session cookie is the first. The
+  text of the `429` message changed; rely on the status, the code `rate_limited` and `Retry-After`.
+
 ## [0.6.11] - 2026-12-29
 
 ### Security
@@ -396,7 +952,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.11...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.11...v0.7.0
 [0.6.11]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...v0.6.10
 [0.6.9]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.8...v0.6.9

@@ -254,6 +254,34 @@ class BeginImmediateOverHttp(unittest.TestCase):
             self.assertEqual(engines._pragmas(), engines.SQLITE_PRAGMAS)
 
 
+class CurrentTransaction(StoreCase):
+    """TKT-320: Store.current() is the transaction this thread has open, for code that is not handed it."""
+
+    def test_the_innermost_open_transaction_of_this_thread(self):
+        import threading
+        self.assertIsNone(self.store.current())
+        with self.store.read(RequestContext()) as outer:
+            self.assertIs(self.store.current(), outer)
+            with self.store.read(RequestContext()) as inner:
+                self.assertIs(self.store.current(), inner)
+            self.assertIs(self.store.current(), outer)
+            seen = []
+            t = threading.Thread(target=lambda: seen.append(self.store.current()))
+            t.start()
+            t.join()
+            self.assertEqual(seen, [None], "another thread has none open")
+        self.assertIsNone(self.store.current())
+        with self.store.write(RequestContext()) as tx:
+            self.assertIs(self.store.current(), tx)
+        self.assertIsNone(self.store.current())
+
+    def test_a_failed_transaction_is_not_left_as_current(self):
+        with self.assertRaises(RuntimeError):
+            with self.store.write(RequestContext()):
+                raise RuntimeError("boom")
+        self.assertIsNone(self.store.current())
+
+
 class RequestContextTests(StoreCase):
     def test_context_shape(self):
         ctx = RequestContext(agent="backend-developer")

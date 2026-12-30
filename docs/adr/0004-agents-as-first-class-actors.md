@@ -41,3 +41,8 @@ in a Claude Code session share **one** MCP server process, so an environment var
 - History rows today hold only `actor`. Adding `principal` needs a migration (TKT-68 first) and the
   UI must show both.
 - Humans in the web UI are all `web` today. With accounts they become their user name.
+
+Note (2026-12-29, TKT-320): "the UI must show both" is now the rule wherever a name is shown. A person's agent
+shows as "user via agent"; an agent on a service token shows under its own name with a mark for the token (and
+as "token via name" if it names a user or another service token); on an instance without accounts the agent shows alone,
+as this ADR described. See ADR-0017, "who is shown".

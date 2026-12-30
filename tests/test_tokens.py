@@ -70,14 +70,14 @@ class TokenFreeMode(unittest.TestCase):
         and database (all three together; the token-required side is test_token_free_routes_stay_open_...)."""
         status, _, h = call(self.srv, "GET", "/api/v1/health")
         self.assertEqual(status, 200)
-        self.assertEqual(set(h), {"ok", "version", "build", "exposed", "backups", "database"})
+        self.assertEqual(set(h), {"ok", "version", "build", "exposed", "backups", "database", "warnings", "warning_codes"})
         self.assertIsInstance(h["database"], dict)
 
     def test_create_list_revoke(self):
         t = self.token("ci-nightly", "write")
         self.assertTrue(t["secret"].startswith("lsto_"))
         self.assertGreaterEqual(len(t["secret"]), 5 + 43, "32 random bytes, URL-safe")
-        self.assertEqual(t["created_by"], {"principal": "local", "agent": None})
+        self.assertEqual(t["created_by"], {"principal": "local", "agent": None, "display": "local", "service": False})
         status, headers, page = call(self.srv, "GET", "/api/v1/tokens")
         self.assertEqual(status, 200)
         row = next(i for i in page["items"] if i["id"] == t["id"])
@@ -100,7 +100,7 @@ class TokenFreeMode(unittest.TestCase):
         self.assertEqual(status, 201, p)
         status, _, tk = call(self.srv, "POST", "/api/v1/projects/PRN/tickets", {"title": "x", "actor": "agent-b"},
                              token=t["secret"])
-        self.assertEqual(tk["created_by"], {"principal": "bot-one", "agent": "agent-b"})
+        self.assertEqual(tk["created_by"], {"principal": "bot-one", "agent": "agent-b", "display": "agent-b", "service": True})
         # legacy writes record the principal as well, and keep their bodies
         status, _, c = call(self.srv, "POST", "/api/tickets/PRN-1/comments", {"body": "hi", "author": "agent-c"},
                             token=t["secret"])
@@ -109,10 +109,10 @@ class TokenFreeMode(unittest.TestCase):
                             "AND subject_key = 'PRN-1'")
         self.assertEqual([tuple(r) for r in rows], [("bot-one", "agent-c")])
         status, _, page = call(self.srv, "GET", "/api/v1/tickets/PRN-1/comments")
-        self.assertEqual(page["items"][0]["author"], {"principal": "bot-one", "agent": "agent-c"})
+        self.assertEqual(page["items"][0]["author"], {"principal": "bot-one", "agent": "agent-c", "display": "agent-c", "service": True})
         # with no token, it's `local`
         status, _, tk = call(self.srv, "POST", "/api/v1/projects/PRN/tickets", {"title": "y"})
-        self.assertEqual(tk["created_by"], {"principal": "local", "agent": None})
+        self.assertEqual(tk["created_by"], {"principal": "local", "agent": None, "display": "local", "service": False})
 
     def test_presented_token_is_taken_at_its_word_on_legacy(self):
         read = self.token("reader", "read")["secret"]
@@ -165,6 +165,36 @@ class TokenFreeMode(unittest.TestCase):
         status, _, out = call(self.srv, "GET", "/api/v1/projects", token=t["secret"])
         self.assertEqual((status, out["error"]["message"]), (401, "this token has expired"))
 
+    def test_a_service_token_cannot_take_a_reserved_name(self):
+        """TKT-330: the name of a service token is its principal in history and events, so the principals that are
+        not accounts are refused for it, as they are for a username (one list: accounts.RESERVED_NAMES)."""
+        for name in ("web", "system", "anonymous", "local", "Web", "SYSTEM", " anonymous "):
+            with self.subTest(name=name):
+                status, _, out = call(self.srv, "POST", "/api/v1/tokens", {"name": name, "scope": "read"})
+                self.assertEqual(status, 400, out)
+                self.assertEqual(out["error"]["code"], "validation_failed")
+                self.assertEqual((out["error"]["field"], out["error"]["details"][0]["code"]), ("name", "invalid_value"))
+                self.assertIn("reserved", out["error"]["message"])
+        _, _, page = call(self.srv, "GET", "/api/v1/tokens")
+        self.assertFalse({"web", "system", "anonymous", "local"} & {t["name"].strip().lower() for t in page["items"]})
+        for name in ("agents", "webhook", "system-backup", "anonymous2"):   # not reserved: only the exact names are
+            with self.subTest(name=name):
+                self.assertEqual(self.token(name, "read")["name"], name)
+
+    def test_an_existing_token_with_a_reserved_name_keeps_working(self):
+        """No migration: a token made before this rule is listed, authenticates and writes as before."""
+        t = self.token("made-before-the-rule", "write")
+        self.srv.sql("UPDATE tokens SET name = ? WHERE id = ?", ("web", t["id"]))
+        status, _, me = call(self.srv, "GET", "/api/v1/me", token=t["secret"])
+        self.assertEqual((status, me["principal"], me["scope"]), (200, "web", "write"))
+        status, _, out = call(self.srv, "POST", "/api/v1/projects", {"key": "RSV", "name": "x"}, token=t["secret"])
+        self.assertEqual(status, 201, out)
+        _, _, page = call(self.srv, "GET", "/api/v1/tokens")
+        row = next(i for i in page["items"] if i["id"] == t["id"])
+        self.assertEqual((row["name"], row["revoked_at"]), ("web", None))
+        self.assertEqual(call(self.srv, "DELETE", f"/api/v1/tokens/{t['id']}")[0], 204)
+        self.assertEqual(call(self.srv, "GET", "/api/v1/me", token=t["secret"])[0], 401)
+
     def test_last_used_shows_before_the_flush(self):
         t = self.token("used", "read")
         self.assertIsNone(t["last_used_at"])
@@ -193,6 +223,52 @@ class LastUsedFlush(unittest.TestCase):
         srv.stop()
         self.assertIsNotNone(srv.sql("SELECT last_used_at FROM tokens WHERE id = ?", (b["id"],))[0][0],
                              "written at shutdown")
+
+
+class UserTokensMayUseAReservedName(unittest.TestCase):
+    """TKT-330, the other half (TKT-331): only a SERVICE token's name is its principal. A token with `user` acts as
+    that user, so `web`, `system` and `anonymous` are fine as its name; `local` stays refused for every token."""
+
+    @classmethod
+    def setUpClass(cls):
+        from test_accounts import FAST, add_user
+        cls.srv = Server(extra_env=dict(FAST))
+        cls.addClassCleanup(cls.srv.cleanup)
+        cls.srv.start()
+        add_user(cls.srv, "alice", "--admin")
+        r = subprocess.run([PYTHON, str(ROOT / "server.py"), "token", "create", "boss", "--scope", "admin", "--local"],
+                           env=cls.srv.env(), cwd=cls.srv.dir, capture_output=True, text=True, timeout=120)
+        assert r.returncode == 0, r.stdout + r.stderr
+        cls.admin = r.stdout.strip()
+
+    def test_over_the_api(self):
+        for name in ("web", "System", "anonymous"):
+            with self.subTest(name=name):
+                status, _, out = call(self.srv, "POST", "/api/v1/tokens",
+                                      {"name": name, "scope": "read", "user": "alice"}, token=self.admin)
+                self.assertEqual(status, 201, out)
+                self.assertEqual((out["name"], out["user"]), (name, "alice"))
+                status, _, me = call(self.srv, "GET", "/api/v1/me", token=out["secret"])
+                self.assertEqual((status, me["principal"]), (200, "alice"), "it acts as the user, not as its name")
+                # and the same name without `user` is still refused
+                status, _, out = call(self.srv, "POST", "/api/v1/tokens", {"name": name, "scope": "read"},
+                                      token=self.admin)
+                self.assertEqual((status, out["error"]["field"]), (400, "name"))
+        status, _, out = call(self.srv, "POST", "/api/v1/tokens", {"name": "local", "scope": "read", "user": "alice"},
+                              token=self.admin)
+        self.assertEqual((status, out["error"]["field"]), (400, "name"), "`local` is refused with a user too")
+
+    def test_from_the_terminal(self):
+        def create(*args):
+            return subprocess.run([PYTHON, str(ROOT / "server.py"), "token", "create", *args, "--local"],
+                                  env=self.srv.env(), cwd=self.srv.dir, capture_output=True, text=True, timeout=120)
+        r = create("web", "--scope", "read", "--user", "alice")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        status, _, me = call(self.srv, "GET", "/api/v1/me", token=r.stdout.strip())
+        self.assertEqual((status, me["principal"]), (200, "alice"))
+        r = create("web", "--scope", "read")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("reserved", r.stderr)
 
 
 def lesto(srv, *args, token=None, legacy_env=False, check=True):
@@ -258,7 +334,7 @@ class TokensRequired(unittest.TestCase):
         self.assertEqual(status, 200)
         boot = next(t for t in page["items"] if t["name"] == "bootstrap")
         self.assertEqual((boot["scope"], boot["created_by"]),
-                         ("admin", {"principal": "local", "agent": "lesto token --local"}))
+                         ("admin", {"principal": "local", "agent": "lesto token --local", "display": "lesto token --local", "service": False}))
         listed = lesto(self.srv, "token", "list", "--local")
         self.assertIn("bootstrap", listed.stdout)
         self.assertNotIn(self.admin, listed.stdout + listed.stderr)
@@ -280,6 +356,9 @@ class TokensRequired(unittest.TestCase):
 
     def test_bootstrap_refusals(self):
         for args, why in ((["create", "local", "--scope", "admin"], "reserved"),
+                          (["create", "web", "--scope", "admin"], "reserved"),       # TKT-330: the same list as
+                          (["create", "System", "--scope", "read"], "reserved"),     # POST /api/v1/tokens
+                          (["create", "anonymous", "--scope", "read"], "reserved"),
                           (["create", "x", "--scope", "admin", "--expires", "2020-01-01T00:00:00Z"], "future"),
                           (["create", "x", "--scope", "admin", "--expires", "tomorrow"], "RFC 3339")):
             with self.subTest(args=args):

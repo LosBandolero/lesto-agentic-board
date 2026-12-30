@@ -14,14 +14,24 @@
                                                      first admin, a locked-out admin's password (TKT-243)
   lesto service print|install|uninstall|start|stop|restart|status
                                                      the system service of a packaged install: systemd or
-                                                     launchd (lesto/service.py, ADR-0013 §4; TKT-209). install,
-                                                     start and restart refuse on any other install (pipx, uvx,
-                                                     pip, a checkout): bin/setup, then bin/install-service
-                                                     in a clone (TKT-271)
+                                                     launchd (lesto/service.py, ADR-0013 §4; TKT-209): the
+                                                     release zip's, or on Linux a virtual environment made by
+                                                     root (sudo python3 -m venv /opt/lesto-venv; TKT-310). Any
+                                                     other install is refused (pipx, uvx, pip --user, a
+                                                     checkout: there bin/setup, then bin/install-service)
   lesto setup [--unattended [--answers-file FILE]]   the configuration wizard of every installer: database, port,
                                                      network; writes /etc/lesto/config.env (root; lesto/setup.py,
                                                      ADR-0013 §5; TKT-196). Exit 0 written, 1 write error, 2 refused, 3 failed
+  lesto setup --first-admin [--admin NAME --password-stdin | --unattended]
+                                                     the first administrator, once the server has started: asks the
+                                                     name and the password (never an argument), writes as the service
+                                                     account, does nothing when a user exists (root; TKT-257)
   lesto <anything else>                              the CLI client, as bin/lesto in a checkout (lesto --help)
+
+On a server made from a virtual environment (TKT-310) this module does what the zip's wrapper (packaging/lesto) does
+in shell: `db`, `restore`, `snapshot`, `user` and `token --local` started by root run as the service account with
+the three packaged paths (lesto/layout.py checks first that root may run this venv at all), and the client finds the
+server's port in /etc/lesto/config.env when no LESTO_URL is set.
 
 Stdlib only, and it imports the server only for `serve`, `db`, `restore`, `snapshot`, `token --local` and `user`, so the CLI,
 `lesto mcp`, `lesto service` and `lesto setup` never load a third-party module (ADR-0010 §7).
@@ -77,12 +87,41 @@ def mcp(argv):
     return load("mcp_server").main()
 
 
+def as_service_account(argv):
+    """A data command on a venv server: root becomes the service account (this call then does not return), the
+    service account gets the packaged paths. Returns an exit code when root may not, else None: go on."""
+    from lesto import layout    # stdlib only
+    if not layout.is_data_command(argv):
+        return None
+    try:
+        layout.reexec_as_service_account(argv)
+    except layout.Refused as e:
+        print(e, file=sys.stderr)
+        return 2
+    return None
+
+
+def find_service(argv):
+    """The installed package's client and MCP server talk to this machine's service when the caller named no URL:
+    the port is in the server's config file (the zip's wrapper does the same before Python starts). A checkout keeps
+    its own default."""
+    if (PKG / "client.py").is_file():
+        from lesto import layout
+        url = layout.service_url(os.environ)
+        if url:
+            os.environ["LESTO_URL"] = url
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     if argv and argv[0] == "serve":
         return serve(argv[1:])
     if argv and argv[0] == "mcp":
+        find_service(argv)
         return mcp(argv[1:])
+    refused = as_service_account(argv)
+    if refused is not None:
+        return refused
     if argv and argv[0] == "db":
         return load("server").db_main(argv[1:])
     if argv and argv[0] == "restore":
@@ -102,6 +141,7 @@ def main(argv=None):
     if argv and argv[0] == "service":
         from lesto import service   # stdlib only; part of the package in checkouts and wheels alike
         return service.main(argv[1:])
+    find_service(argv)
     sys.argv = ["lesto", *argv]  # the client parses sys.argv and names itself after argv[0]
     return load("client").main()
 

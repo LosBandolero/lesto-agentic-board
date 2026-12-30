@@ -10,6 +10,9 @@
 # token --local) run as the service account with the three packaged path variables, because the data dir is 0750 and
 # a root-owned database file or -shm would lock the service out (ADR-0013 section 5). `setup` and `service` stay
 # root; any other user gets the HTTP client as before.
+# Implemented here (TKT-257): `user` (always --local) is a data-touching subcommand too, and the service account
+# itself gets the three path variables it has not set, so both `sudo lesto user add NAME --admin --local` and
+# `sudo -u lesto lesto user add NAME --admin --local` write to the installed service's database.
 set -eu
 
 self=$0
@@ -33,30 +36,39 @@ if [ -z "${LESTO_URL:-}" ] && [ -r "$config" ]; then
     fi
 fi
 
-# the data-touching subcommands, as root: become the service account, with the packaged paths (ADR-0013 section 3)
+# the data-touching subcommands: as root, become the service account, with the packaged paths (ADR-0013 section 3);
+# as the service account, use the packaged paths
 data=0
 case ${1:-} in
-    db|restore|snapshot) data=1 ;;
+    db|restore|snapshot|user) data=1 ;;
     token) for a in "$@"; do if [ "$a" = --local ]; then data=1; fi; done ;;
 esac
-if [ "$data" = 1 ] && [ "$(id -u)" = 0 ]; then
+if [ "$data" = 1 ]; then
     if [ "$(uname -s)" = Darwin ]; then
         acct=_lesto data_dir="/Library/Application Support/Lesto" log_file=/Library/Logs/Lesto/server.log
     else
         acct=lesto data_dir=/var/lib/lesto log_file=/var/log/lesto/server.log
     fi
-    umask 077
-    set -- env "LESTO_DATA_DIR=$data_dir" "LESTO_CONFIG_FILE=/etc/lesto/config.env" "LESTO_LOG_FILE=$log_file" \
-        "$ROOT/python/bin/python3" -I -m lesto "$@"
-    if command -v runuser >/dev/null 2>&1; then
-        exec runuser -u "$acct" -- "$@"
-    elif command -v sudo >/dev/null 2>&1; then
-        exec sudo -n -u "$acct" -- "$@"
-    elif command -v setpriv >/dev/null 2>&1; then
-        exec setpriv --reuid="$acct" --regid="$acct" --init-groups -- "$@"
+    if [ "$(id -u)" = 0 ]; then
+        umask 077
+        set -- env "LESTO_DATA_DIR=$data_dir" "LESTO_CONFIG_FILE=/etc/lesto/config.env" "LESTO_LOG_FILE=$log_file" \
+            "$ROOT/python/bin/python3" -I -m lesto "$@"
+        if command -v runuser >/dev/null 2>&1; then
+            exec runuser -u "$acct" -- "$@"
+        elif command -v sudo >/dev/null 2>&1; then
+            exec sudo -n -u "$acct" -- "$@"
+        elif command -v setpriv >/dev/null 2>&1; then
+            exec setpriv --reuid="$acct" --regid="$acct" --init-groups -- "$@"
+        fi
+        echo "lesto: cannot switch to the service account $acct (no runuser, sudo or setpriv); run this as that user" >&2
+        exit 2
+    elif [ "$(id -un 2>/dev/null)" = "$acct" ]; then
+        umask 077
+        LESTO_DATA_DIR=${LESTO_DATA_DIR:-$data_dir}
+        LESTO_CONFIG_FILE=${LESTO_CONFIG_FILE:-/etc/lesto/config.env}
+        LESTO_LOG_FILE=${LESTO_LOG_FILE:-$log_file}
+        export LESTO_DATA_DIR LESTO_CONFIG_FILE LESTO_LOG_FILE
     fi
-    echo "lesto: cannot switch to the service account $acct (no runuser, sudo or setpriv); run this as that user" >&2
-    exit 2
 fi
 
 exec "$ROOT/python/bin/python3" -I -m lesto "$@"

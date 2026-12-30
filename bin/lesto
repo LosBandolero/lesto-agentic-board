@@ -20,7 +20,9 @@
   tk backup                                take a snapshot now
   tk snippet KEY                           a CLAUDE.md block for the project's agents (its workflow, actor, ...)
   lesto token create NAME --scope read|write|admin [--expires 2027-01-31T00:00:00Z]
-                                           create an API token; its secret is printed once (TKT-84)
+                                           create an API token; its secret is printed once (TKT-84). An admin's
+                                           command: without --expires the token never expires. Members and
+                                           viewers create their own in the web app (My tokens), for a year at most
   lesto token list | lesto token revoke ID
   lesto token create|list|revoke ... --local
                                            the same, written straight into this instance's database (no
@@ -190,6 +192,9 @@ def http(method, path, body=None, prefix="/api"):
         if e.code == 401:
             msg += (" (set LESTO_TOKEN, or LESTO_TOKEN_FILE to a file that holds it, to a valid token; "
                     "`lesto token create --local` makes the first one)")
+        wait = e.headers.get("Retry-After") if e.code == 429 else None
+        if wait and "try again in" not in msg:  # a rate limit (TKT-111): say how long to wait; never retried here
+            msg += f" (rate limited; try again in {wait} s)"
         sys.exit(f"error: {msg}")
     except urllib.error.URLError as e:
         sys.exit(f"error: server not reachable at {BASE} ({e.reason}). Is it running? If it runs on another "

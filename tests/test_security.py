@@ -120,7 +120,9 @@ class SecurityHeaders(ServerTestCase):
                  ("GET", "/api/nope", None, {}, 404), ("GET", "/static/nope.js", None, {}, 404),
                  ("GET", "/", None, {"Host": "evil.example"}, 403),
                  ("POST", "/api/projects", "{}", {"Content-Type": "text/plain"}, 415),
-                 ("PUT", "/api/projects", None, {}, 501)]  # send_error() from http.server itself
+                 ("PUT", "/api/projects", None, {}, 501),  # send_error() from http.server itself
+                 ("HEAD", "/api/projects", None, {}, 501), ("HEAD", "/", None, {}, 501),  # TKT-319: v1 only
+                 ("HEAD", "/api/v1/health", None, {}, 200), ("HEAD", "/api/v1/nope", None, {}, 404)]
         for method, path, body, headers, want in cases:
             with self.subTest(method=method, path=path, status=want):
                 status, h = response_headers(self.srv, method, path, body, headers)

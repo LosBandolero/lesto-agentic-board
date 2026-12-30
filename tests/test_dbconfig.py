@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -460,6 +461,73 @@ class BeforeTheBind(unittest.TestCase):
                              "PYTHONPATH": stub_driver(stub, importable=True)})
         self.assertIn("PostgreSQL support needs the driver", line)
         self.assertIn("is not usable", line)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything: there is no unreadable file to make")
+    def test_unreadable_driver_says_so(self):
+        """TKT-334: pip run by root under umask 077 leaves a psycopg the service account cannot read. The line
+        named the driver's version; it now carries the PermissionError and the command that mends it."""
+        stub = tempfile.mkdtemp(prefix="lesto-stub-")
+        self.addCleanup(shutil.rmtree, stub, True)
+        init = Path(stub_driver(stub, importable=True)) / "psycopg" / "__init__.py"
+        init.chmod(0o000)       # the folder can be entered, the file cannot be read: the import itself fails
+        line = self.refused({"LESTO_DB": "", "LESTO_DATABASE_URL": "postgresql://app@db.example.com/lesto",
+                             "PYTHONPATH": stub})
+        self.assertIn("PostgreSQL support needs the driver", line)
+        self.assertIn("the installed psycopg could not be read: PermissionError: [Errno 13] Permission denied", line)
+        self.assertIn(str(init), line)
+        self.assertIn("(was pip run by root with umask 077?). Fix: sudo chmod -R go+rX ", line)
+        self.assertNotIn("Traceback", line)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything: there is no unreadable folder to make")
+    def test_a_driver_folder_that_cannot_be_entered_says_so(self):
+        """What the Linux test saw: psycopg/ is 0700 root, so Python imports it as an empty namespace package
+        without any error, and the driver has "no version". (A real psycopg further down the search path would be
+        found instead, so the server is started only where there is none.)"""
+        stub = tempfile.mkdtemp(prefix="lesto-stub-")
+        self.addCleanup(shutil.rmtree, stub, True)
+        pkg = Path(stub_driver(stub, importable=True)) / "psycopg"
+        pkg.chmod(0o000)
+        self.addCleanup(pkg.chmod, 0o755)
+        module = types.ModuleType("psycopg")
+        module.__path__ = [str(pkg)]
+        with mock.patch.dict(sys.modules, {"psycopg": module}), self.assertRaises(ConfigError) as cm:
+            dbconfig.check_driver(dbconfig.DatabaseConfig(type="postgresql", source="test"))
+        text = str(cm.exception)
+        self.assertIn("the installed psycopg (unknown version) is not usable: PermissionError: [Errno 13] "
+                      "Permission denied", text)
+        self.assertIn(f"Fix: sudo chmod -R go+rX {sys.prefix}", text)
+        self.assertEqual(len(text.splitlines()), 1)
+        probe = subprocess.run([PYTHON, "-c", "import psycopg"], env=clean_env(), capture_output=True)
+        if probe.returncode == 0:
+            return      # this Python has the real driver: the namespace package would lose to it
+        line = self.refused({"LESTO_DB": "", "LESTO_DATABASE_URL": "postgresql://app@db.example.com/lesto",
+                             "PYTHONPATH": stub})
+        self.assertIn("(unknown version) is not usable: PermissionError: [Errno 13] Permission denied", line)
+        self.assertIn(str(pkg), line)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything: there is no unreadable folder to make")
+    def test_a_missing_part_of_the_driver_is_passed_over_for_the_one_that_explains(self):
+        stub = tempfile.mkdtemp(prefix="lesto-stub-")
+        self.addCleanup(shutil.rmtree, stub, True)
+        pkg = Path(stub_driver(stub, importable=True)) / "psycopg"
+        pkg.chmod(0o000)
+        self.addCleanup(pkg.chmod, 0o755)
+        module = types.ModuleType("psycopg")
+        module.__path__ = [os.path.join(stub, "no-such-part"), str(pkg)]
+        self.assertIsInstance(dbconfig._why_no_version(module), PermissionError)
+        module.__path__ = [os.path.join(stub, "no-such-part")]
+        self.assertIsNone(dbconfig._why_no_version(module))
+
+    def test_a_driver_without_a_version_for_another_reason_gets_no_guess(self):
+        module = types.ModuleType("psycopg")
+        module.__path__ = [tempfile.gettempdir() + "/no-such-lesto-folder"]
+        with mock.patch.dict(sys.modules, {"psycopg": module}), self.assertRaises(ConfigError) as cm:
+            dbconfig.check_driver(dbconfig.DatabaseConfig(type="postgresql", source="test"))
+        self.assertTrue(str(cm.exception).endswith("the installed psycopg (unknown version) is not usable"))
+        module.__version__ = "2.9.9"
+        with mock.patch.dict(sys.modules, {"psycopg": module}), self.assertRaises(ConfigError) as cm:
+            dbconfig.check_driver(dbconfig.DatabaseConfig(type="postgresql", source="test"))
+        self.assertTrue(str(cm.exception).endswith("the installed psycopg (2.9.9) is not usable"))
 
     def test_conflicting_settings(self):
         line = self.refused({"LESTO_DB_HOST": "db.example.com"})

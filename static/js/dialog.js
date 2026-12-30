@@ -4,6 +4,10 @@
 //   selection dragged out of the dialog doesn't close it.
 // - Typed text that isn't saved yet is never lost silently: Escape and the backdrop both ask first.
 // - The "Lesto has been updated" note shows inside the dialog while it is open (TKT-167).
+// - A dialog that shows something once (a new token, TKT-246) carries `data-close-guard` on an element inside it:
+//   Escape and the backdrop then don't close it. They show the dialog's own question instead, the hidden
+//   `[data-close-ask]` box inside it, and put focus on its `[data-close-keep]` button; the dialog's own buttons
+//   close it. In the page, not a browser confirm(): that would block the page and everything driving it.
 
 /** True when (x, y) is outside `rect` (a click on the backdrop rather than on the dialog's box).
  * @param {{ left: number, right: number, top: number, bottom: number }} rect @param {number} x @param {number} y */
@@ -25,8 +29,15 @@ function isTextField(el) {
  * @param {{ ask: (message: string) => boolean, note?: HTMLElement | null, home?: HTMLElement | null, anchor?: HTMLElement | null }} opts */
 function wireDialog(dlg, { ask, note, home, anchor }) {
   let dirty = false, downOutside = false;
-  /** May the dialog close now? With unsaved text, only if the person says so. */
-  const mayClose = () => !dirty || ask('Discard what you typed?');
+  /** A guarded dialog (TKT-246) shows its own question and stays open; true when this dialog is one. */
+  const guarded = () => {
+    if (!dlg.querySelector?.('[data-close-guard]')) return false;
+    const box = dlg.querySelector('[data-close-ask]');
+    if (box) { box.hidden = false; dlg.querySelector('[data-close-keep]')?.focus(); }
+    return true;
+  };
+  /** May the dialog close now? A guarded one never by this way; with unsaved text, only if the person says so. */
+  const mayClose = () => !guarded() && (!dirty || ask('Discard what you typed?'));
   /** TKT-167: the update note goes where it can be seen. A modal dialog sits in the browser's top layer, above
    * everything on the page, so while it is open the note lives inside it (it is position: fixed, so it doesn't move
    * the dialog's own layout); when the dialog closes it goes back. */

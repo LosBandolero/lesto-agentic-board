@@ -85,7 +85,18 @@ function speaker(author, body, people) {
   }
   return best || author;
 }
+/** Whom to draw for a change or a comment by `actor` (api.js actorOf; TKT-320): `who` picks the face, `name` is
+ * the text, `person` the project's agent when it is one. Under accounts the face follows the principal and the
+ * name is the server's "user via agent" text: no agent is looked up by the claimed name or by how the comment
+ * opens, so nobody gets an agent's face and name by claiming them. Without accounts it is speaker(), as always.
+ * @param {import('../../types/ui').Actor} actor @param {string | null | undefined} body @param {People} people
+ * @returns {{ who: string, name: string, person: Person | null, face: boolean }} */
+function shownAs(actor, body, people) {
+  if (actor.account) return { who: actor.key, name: actor.label, person: null, face: true };
+  const who = speaker(actor.label, body, people), person = personIn(people, who);
+  return { who, name: person ? person.name : who, person, face: !!who && who !== 'web' };
+}
 
 export {
-  FACE_ROLES, FACE_PERSON, NAMED, SLUG, personIn, personOf, roleOf, lookOf, photoOf, peopleOf, speaker,
+  FACE_ROLES, FACE_PERSON, NAMED, SLUG, personIn, personOf, roleOf, lookOf, photoOf, peopleOf, speaker, shownAs,
 };

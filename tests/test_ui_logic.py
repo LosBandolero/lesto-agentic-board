@@ -67,7 +67,8 @@ LEAF_MODULES = ("util", "settings", "markdown", "people", "faces", "cards", "api
 # TKT-133: the features, in the order they left app.js. They may import each other (renderBoard is everyone's
 # hub, and it calls back into them): only function declarations cross those cycles, which are bound before any
 # module body runs.
-FEATURE_MODULES = ("feed", "filters", "workflows", "ticket-dialog", "board", "dragdrop", "onboarding")  # TKT-72
+FEATURE_MODULES = ("feed", "filters", "workflows", "ticket-dialog", "board", "dragdrop", "onboarding",
+                   "accounts")  # TKT-72, TKT-246
 
 
 # TKT-245: the login page is a second, small entry point (static/login.html loads js/login.js). It uses leaves
@@ -755,6 +756,253 @@ class ActorTests(UiLogicTestCase):
         self.assertEqual(out[1:], ["senior-developer-a", "Jennifer (senior-developer-a)", "claude"])
 
 
+class WhoIsShownTests(UiLogicTestCase):
+    """TKT-320: the page shows the server's `display` ("bob via claude": the signed-in user or the token first, the
+    claimed agent name after "via") and, under accounts, takes the face, the filter value and "my own change" from
+    the principal, never from the claimed name or from how a comment opens. Without accounts nothing changes."""
+    MODULES = ("ticket-dialog", "feed", "people", "faces", "api", "session")
+    # What the page of origin/main 9e63888 (before TKT-320) drew for a board without accounts, from TOKEN_FREE
+    # below: the comment thread, history lines, names, feed entries, "own" flags and the feed's faces.
+    GOLDEN_FILE = ROOT / "tests" / "fixtures" / "who-is-shown-token-free.json"
+    TOKEN_FREE = r"""
+      const people = { 'senior-developer-a': { name: 'Jennifer', alias: 'Dev A' }, 'qa-engineer': { name: 'Maya' } };
+      state.projects = [{ key: 'DEMO', people }]; state.PEOPLE = people; state.PEOPLE_ANY = people; state.current = 'DEMO';
+      const by = (principal, agent) => D ? { principal, agent, display: principal === null ? agent : (agent || 'local') } : { principal, agent };
+      const when = '2026-11-05T10:00:00Z';
+      const authors = [by('local', 'senior-developer-a'), by('local', 'claude'), by('local', 'web'), by('local', null), by(null, 'old-bot'), by(null, null), by('local', 'alice via bob')];
+      const t = { key: 'DEMO-1', comments: authors.map((author, i) => ({ id: i, author, body: i === 1 ? '**Maya** says hi' : 'text ' + i, created_at: when })),
+                  history: authors.map((actor, i) => ({ id: i, field: 'status', old: 'backlog', new: 'in_review', actor, created_at: when })) };
+      const norm = h => h.replace(/<em>[^<]*<\/em>/g, '<em>T</em>').replace(/last [^:]* ago/g, 'last N ago').replace(/<div class="hist">[^·]*·/g, '<div class="hist">T ·');
+      const ev = (id, type, data, actor, at = '2026-11-12T10:00:00Z') => ({ id, type, occurred_at: at, project: 'DEMO', subject: { type: 'ticket', key: 'DEMO-4' }, actor, request_id: 'r', data });
+      const sum = { key: 'DEMO-4', title: 'Then', status: 'done', type: 'bug', priority: 'high', assignee: null };
+      const entries = authors.flatMap((a, i) => eventChanges(ev('a.' + i, 'comment.created', { ticket: sum, comment: { id: i, body: 'c' + i } }, a)));
+      print(JSON.stringify({
+        comments: norm(commentsHtml(t)),
+        history: authors.map(a => historyLine({ field: 'status', old: 'backlog', new: 'done', actor: a }, people)),
+        names: authors.map(actorName),
+        entries: entries.map(e => [e.ticket, e.title, e.type, e.field, e.old, e.new, e.actor, e.at]),
+        own: entries.map(e => isOwnActor(e.actor)),
+        who: entries.map(e => whoHtml(speaker(e.actor || '', e.new, people), people, 'someone')),
+        created: authors.map(a => actorName(a)),
+      }));
+    """
+    ACCOUNTS = r"""
+      const people = { 'senior-developer-a': { name: 'Jennifer', alias: 'Dev A' }, 'qa-engineer': { name: 'Maya' } };
+      state.projects = [{ key: 'DEMO', people }]; state.PEOPLE = people; state.PEOPLE_ANY = people; state.current = 'DEMO';
+      const by = (principal, agent, display, service) => ({ principal, agent, display, service });
+      const spoof = by('bob', 'senior-developer-a', 'bob via senior-developer-a');
+      const sum = { key: 'DEMO-4', title: 'Then', status: 'done', type: 'bug', priority: 'high', assignee: null };
+      const ev = (id, actor, body, at = '2026-11-12T10:00:00Z') => ({ id, type: 'comment.created', occurred_at: at, project: 'DEMO',
+        subject: { type: 'ticket', key: 'DEMO-4' }, actor, request_id: 'r', data: { ticket: sum, comment: { id: 1, body } } });
+      const text = h => h.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    """
+
+    def test_the_golden_table(self):
+        from test_who_is_shown import GOLDEN
+        out = self.js(f"const table = {json.dumps(GOLDEN)};" + r"""
+          print(JSON.stringify(table.map(([principal, agent, display, service]) => {
+            const a = actorOf({ principal, agent, display, service });
+            return [actorName({ principal, agent, display, service }), a.label, a.key, a.account, a.token, actorName({ principal, agent })];
+          })));""")
+        self.assertEqual([row[0] for row in out], [g[2] for g in GOLDEN])
+        self.assertEqual([row[1] for row in out], [g[2] for g in GOLDEN])
+        # (key, account): a person and a token that names nobody (or a real name) are drawn by the principal; a
+        # board without accounts and a service token's agent by the agent's name, as always
+        self.assertEqual([row[2:4] for row in out], [
+            ["x", False], ["software-architect", False], ["local", False], ["bob", True], ["bob", True], ["Bob", True],
+            ["bob", True], ["bob", True], ["qa", False], ["agents", True], ["agents", True], ["agents", True],
+            ["agents", True], ["agents", True]])
+        self.assertEqual([row[4] for row in out], ["agents" if g[3] else "" for g in GOLDEN])
+        # a server from before `display`: the agent, else the principal, as the page always did
+        self.assertEqual([row[5] for row in out], [g[1] or g[0] for g in GOLDEN])
+
+    def test_nobody(self):
+        out = self.js(r"""print(JSON.stringify([actorOf(null), actorOf(undefined), actorOf({ principal: null, agent: null, display: null }),
+          actorOf({ principal: '', agent: '' }), actorOf({ principal: null, agent: null, display: null, service: true })]));""")
+        self.assertEqual(out, [{"key": "", "label": "", "account": False, "token": ""}] * 5)
+
+    def test_a_board_on_one_service_token_is_drawn_as_a_board_without_accounts_plus_the_mark(self):
+        """The owner's board: every agent writes through the service token `agents` under its role name. The same
+        names, faces and agent lookups as before; the only addition is the token mark."""
+        golden = json.loads(self.GOLDEN_FILE.read_text())
+        # the fixture's page code, with every `local` row written through the token instead
+        code = self.TOKEN_FREE.replace(
+            "const by = (principal, agent) =>",
+            "const by = (p, agent) => p === 'local' && agent ? { principal: 'agents', agent, display: agent, service: true } : orig(p, agent);\n"
+            "      const orig = (principal, agent) =>")
+        self.assertNotEqual(code, self.TOKEN_FREE)
+        out = self.js("const D = true;" + code)
+        mark = re.compile(r'<i class="via-token" title="([^"]*)" aria-label="[^"]*"></i>')
+
+        def unmarked(value):
+            if isinstance(value, str):
+                return mark.sub("", value)
+            return ([unmarked(v) for v in value] if isinstance(value, list) else
+                    {k: unmarked(v) for k, v in value.items()} if isinstance(value, dict) else value)
+
+        self.assertEqual(unmarked(out), golden)
+        # four of the seven authors wrote through the token: their comments, history lines and the summary line
+        tips = mark.findall(out["comments"])
+        self.assertEqual(len(tips), 4 + 4 + 1)
+        self.assertEqual(len(set(tips)), 1)
+        self.assertIn("agents", tips[0])
+        self.assertEqual(sum(len(mark.findall(line)) for line in out["history"]), 4)
+        self.assertEqual(out["own"], golden["own"])
+
+    def test_a_service_token_that_names_a_real_name_or_nobody_is_drawn_as_the_token(self):
+        out = self.js(self.ACCOUNTS + r"""
+          const rows = [by('agents', 'alice', 'agents via alice', true), by('agents', null, 'agents', true),
+                        by('agents', 'senior-developer-a', 'senior-developer-a', true), by('agents', 'agents via x', 'agents via x', true)];
+          const t = { key: 'DEMO-1', comments: rows.map((author, id) => ({ id, author, body: 'Maya (qa-engineer), x', created_at: '2026-11-05T10:00:00Z' })), history: [] };
+          const h = commentsHtml(t).split('<div class="comment">').slice(1).reverse();
+          const list = rows.map((a, i) => ev('a.' + i, a, 'x', '2026-11-12T10:0' + (9 - i) + ':00Z')).flatMap(eventChanges);
+          const items = feedHtml(list, '').split('<div class="feed-item').slice(1);
+          print(JSON.stringify({ actors: rows.map(actorOf),
+            comments: h.map(c => [(c.match(/data-face="([^"]*)"/) || [])[1], c.match(/<b title="[^"]*">([^<]*)<\/b>/)[1], c.includes('class="via-token"')]),
+            feed: items.map(i => [(i.match(/data-face="([^"]*)"/) || [])[1], i.match(/<span title="[^"]*">([^<]*)<\/span>/)[1], i.includes('class="via-token"')]),
+            history: rows.map(a => historyLine({ field: 'status', old: 'backlog', new: 'done', actor: a }, people)),
+            filter: feedActors(list, people) }));""")
+        self.assertEqual(out["actors"], [
+            {"key": "agents", "label": "agents via alice", "account": True, "token": "agents"},
+            {"key": "agents", "label": "agents", "account": True, "token": "agents"},
+            {"key": "senior-developer-a", "label": "senior-developer-a", "account": False, "token": "agents"},
+            {"key": "agents", "label": "agents via x", "account": True, "token": "agents"}])  # reads like a collision: the careful way
+        # the comment opens with "Maya (qa-engineer)": only the plain agent row may be credited to her, as before
+        self.assertEqual(out["comments"], [["agents", "agents via alice", True], ["agents", "agents", True],
+                                           ["senior-developer-a", "Jennifer", True], ["agents", "agents via x", True]])
+        self.assertEqual(out["feed"], [["agents", "agents via alice", True], ["agents", "agents", True],
+                                       ["senior-developer-a", "Jennifer", True], ["agents", "agents via x", True]])
+        self.assertTrue(out["history"][0].startswith('agents via alice<i class="via-token"'), out["history"][0])
+        self.assertTrue(out["history"][2].startswith('Jennifer<i class="via-token"'), out["history"][2])
+        self.assertEqual(out["filter"], [["agents", "agents"], ["senior-developer-a", "Jennifer (senior-developer-a)"]])
+
+    def test_the_token_mark_cannot_be_claimed(self):
+        """It is drawn from `service` and `principal`, which the server sets from the principal alone."""
+        mark = '<i class="via-token" title="x">'
+        out = self.js(self.ACCOUNTS + f"const M = {json.dumps(mark)};" + r"""
+          const rows = [by('bob', M, 'bob via ' + M), by('bob', 'agents', 'bob via agents'), by('bob', 'service', 'bob via service', false),
+                        by('bob', null, 'bob'), by('local', M, M), by(null, M, M), by('local', 'agents', 'agents', true), by(null, 'agents', 'agents', true),
+                        { principal: 'bob', agent: 'x', display: 'bob via x', service: 'true' }, { principal: 'bob', agent: 'x', display: 'bob via x', service: 1 }];
+          const all = rows.map(a => commentsHtml({ key: 'DEMO-1', comments: [{ id: 1, author: a, body: M, created_at: '2026-11-05T10:00:00Z' }],
+                                                   history: [{ id: 1, field: 'status', old: 'a', new: 'b', actor: a, created_at: '2026-11-05T10:00:00Z' }] })
+                                    + feedHtml(eventChanges(ev('a.1', a, M)), ''));
+          const hostile = '"><x-pwn x-pwn=1>';
+          print(JSON.stringify({ all, tokens: rows.map(a => actorOf(a).token), tip: tokenMarkHtml(hostile), none: [tokenMarkHtml(''), tokenMarkHtml(null)] }));""")
+        self.assertEqual(out["tokens"], [""] * 10)
+        for html in out["all"]:
+            seen = _Markup(html)
+            self.assertNotIn(("i", "class", "via-token"), seen.attrs, html)
+        seen = _Markup(out["tip"])
+        self.assertEqual((seen.tags, [k for _, k, _ in seen.attrs]), (["i"], ["class", "title", "aria-label"]))
+        self.assertEqual(out["none"], ["", ""])
+
+    def test_a_board_without_accounts_is_drawn_as_before(self):
+        """Byte for byte, with `display` in the answers (this server) and without it (the answers of an older one)."""
+        golden = json.loads(self.GOLDEN_FILE.read_text())
+        shown = "const D = true;" + self.TOKEN_FREE
+        self.assertEqual(self.js(shown), golden)
+        self.assertEqual(self.js("const D = false;" + self.TOKEN_FREE), golden)
+        self.assertIn("Jennifer", golden["comments"], "the fixture has an agent drawn by its name")
+
+    def test_under_accounts_the_claimed_name_gets_no_agents_face_or_name(self):
+        out = self.js(self.ACCOUNTS + r"""
+          const t = { key: 'DEMO-1', comments: [{ id: 1, author: spoof, body: 'Maya (qa-engineer), reporting', created_at: '2026-11-05T10:00:00Z' },
+                                               { id: 2, author: by('bob', null, 'bob'), body: 'mine', created_at: '2026-11-05T10:00:00Z' },
+                                               { id: 3, author: by('agents', 'web', 'agents via web'), body: 'x', created_at: '2026-11-05T10:00:00Z' }],
+                      history: [{ id: 1, field: 'status', old: 'backlog', new: 'done', actor: spoof, created_at: '2026-11-05T10:00:00Z' }] };
+          const h = commentsHtml(t);
+          print(JSON.stringify({ faces: [...h.matchAll(/data-face="([^"]*)"/g)].map(m => m[1]), names: [...h.matchAll(/<b title="([^"]*)">([^<]*)<\/b>(<span>)?/g)].map(m => [m[1], m[2], !!m[3]]),
+            history: historyLine(t.history[0], people), text: text(h),
+            shown: [shownAs(actorOf(spoof), 'Maya (qa-engineer), reporting', people), shownAs(actorOf(by('local', 'senior-developer-a', 'senior-developer-a')), '', people),
+                    shownAs(actorOf(by('local', 'claude', 'claude')), 'Maya (qa-engineer), reporting', people), shownAs(actorOf(by('local', 'web', 'web')), '', people)]
+                   .map(s => [s.who, s.name, !!s.person, s.face]) }));""")
+        # newest first: the service token claiming "web" still has a face (the token's), bob, then the spoof
+        self.assertEqual(out["faces"], ["agents", "bob", "bob"])
+        self.assertEqual(out["names"], [["agents via web", "agents via web", False], ["bob", "bob", False],
+                                        ["bob via senior-developer-a", "bob via senior-developer-a", False]])
+        self.assertNotIn("Jennifer", out["text"])
+        self.assertNotIn("Dev A", out["text"])
+        self.assertNotIn(">Maya<", out["text"])
+        self.assertEqual(out["history"], "bob via senior-developer-a: Backlog → <b>Done</b>")
+        self.assertEqual(out["shown"], [["bob", "bob via senior-developer-a", False, True],
+                                        ["senior-developer-a", "Jennifer", True, True],
+                                        ["qa-engineer", "Maya", True, True], ["web", "web", False, False]])
+
+    def test_the_feed_under_accounts(self):
+        out = self.js(self.ACCOUNTS + r"""
+          state.me = %(member)s;
+          const list = [ev('a.6', by('carol', 'web', 'carol via web'), 'six', '2026-11-12T10:05:00Z'),
+                        ev('a.5', by('bob', 'claude', 'bob via claude'), 'five', '2026-11-12T10:04:00Z'),
+                        ev('a.4', spoof, 'Maya (qa-engineer), four', '2026-11-12T10:03:30Z'),
+                        ev('a.3', spoof, 'three', '2026-11-12T10:03:00Z'),
+                        ev('a.2', by('local', 'senior-developer-a', 'senior-developer-a'), 'two', '2026-11-12T10:02:00Z'),
+                        ev('a.1', by('local', 'web', 'web'), 'one', '2026-11-12T10:01:00Z')].flatMap(eventChanges);
+          const h = feedHtml(list, '2026-11-12T00:00:00Z');
+          const items = h.split('<div class="feed-item').slice(1);
+          print(JSON.stringify({ entries: list.map(e => [e.actor, e.by, e.account]),
+            own: list.map(e => isOwnActor(e.actor, e.account)),
+            items: items.map(i => [i.startsWith(' unread'), (i.match(/data-face="([^"]*)"/) || [])[1] || null, i.match(/<span title="([^"]*)">([^<]*)<\/span>/).slice(1), (i.match(/class="ch"/g) || []).length]),
+            actors: feedActors(list, people) }));""" % ME)
+        self.assertEqual(out["entries"], [["carol", "carol via web", True], ["bob", "bob via claude", True],
+                                          ["bob", "bob via senior-developer-a", True], ["bob", "bob via senior-developer-a", True],
+                                          ["senior-developer-a", "senior-developer-a", False], ["web", "web", False]])
+        # bob is signed in: what his tokens did is his own whatever name it claimed; carol claiming "web" is not this page
+        self.assertEqual(out["own"], [False, True, True, True, False, True])
+        self.assertEqual(out["items"], [
+            [True, "carol", ["carol via web", "carol via web"], 1],
+            [False, "bob", ["bob via claude", "bob via claude"], 1],
+            [False, "bob", ["bob via senior-developer-a", "bob via senior-developer-a"], 2],  # one item, not Maya's
+            [True, "senior-developer-a", ["senior-developer-a", "Jennifer"], 1],  # from before accounts: as it was
+            [False, None, ["web", "web"], 1]])
+        self.assertEqual(out["actors"], [["bob", "bob"], ["carol", "carol"],
+                                         ["senior-developer-a", "Jennifer (senior-developer-a)"], ["web", "web"]])
+
+    def test_an_account_named_like_an_agent_is_listed_by_its_own_name(self):
+        out = self.js(self.ACCOUNTS + r"""
+          const list = eventChanges(ev('a.1', by('qa-engineer', null, 'qa-engineer'), 'x'));
+          print(JSON.stringify(feedActors(list, people)));""")
+        self.assertEqual(out, [["qa-engineer", "qa-engineer"]])
+
+    def test_own_changes(self):
+        out = self.js(r"""
+          const r = {};
+          r.tokenFree = [isOwnActor('web'), isOwnActor('web', false), isOwnActor('web', true), isOwnActor('local', false)];
+          state.me = %(member)s;
+          r.signedIn = [isOwnActor('bob', true), isOwnActor('alice', true), isOwnActor('web', true), isOwnActor('', true),
+                        isOwnActor('web', false), isOwnActor('bob', false)];
+          print(JSON.stringify(r));""" % ME)
+        self.assertEqual(out["tokenFree"], [True, True, False, False])
+        self.assertEqual(out["signedIn"], [True, False, False, False, True, True])
+
+    def test_a_claimed_name_cannot_add_markup_or_stand_in_front(self):
+        """The name is another user's text in every sink that draws it."""
+        claims = [HOSTILE, "alice via bob", "<img src=x onerror=alert(1)>", "</b><script>x-pwn</script>", "x\" onmouseover=\"x-pwn"]
+        out = self.js(self.ACCOUNTS + f"const claims = {json.dumps(claims)};" + r"""
+          print(JSON.stringify(claims.map(c => {
+            const a = by('bob', c, 'bob via ' + c);
+            const list = eventChanges(ev('a.1', a, 'body'));
+            return { comments: commentsHtml({ key: 'DEMO-1', comments: [{ id: 1, author: a, body: 'x', created_at: '2026-11-05T10:00:00Z' }],
+                                              history: [{ id: 1, field: 'status', old: 'a', new: 'b', actor: a, created_at: '2026-11-05T10:00:00Z' }] }),
+                     history: historyLine({ field: 'status', old: 'a', new: 'b', actor: a }, people), feed: feedHtml(list, ''),
+                     who: whoHtml('bob', people, 'someone', a.display), option: feedActors(list, people),
+                     name: text(whoHtml('bob', people, 'someone', a.display)) };
+          })));""")
+        for claim, sinks in zip(claims, out):
+            self.assertEqual(sinks.pop("option"), [["bob", "bob"]])
+            name = html_lib.unescape(sinks.pop("name"))
+            if "<" not in claim:  # (text() drops what looks like a tag from the others)
+                self.assertTrue(name.endswith(f"bob via {claim}"), name)
+            for name, html in sinks.items():
+                with self.subTest(claim=claim, sink=name):
+                    seen = _Markup(html)
+                    self.assertNotIn("x-pwn", seen.tags + [a for _, a, _ in seen.attrs], html)
+                    self.assertFalse({"script", "img"} & set(seen.tags), html)
+                    self.assertEqual([a for a in seen.attrs if a[1].startswith("on")], [], html)
+                    self.assertIn("bob via ", html_lib.unescape(html))
+                    if name != "history":  # the face is the principal's
+                        self.assertEqual({v for _, k, v in seen.attrs if k == "data-face"}, {"bob"}, html)
+
+
 class AutoUpdateTests(UiLogicTestCase):
     """Auto-update (the build stamp), the health banner and the version label: api.js (TKT-132)."""
     MODULES = ("api",)
@@ -820,6 +1068,41 @@ class AutoUpdateTests(UiLogicTestCase):
         self.assertEqual(out, {"url": "/api/v1/meta", "init": {"method": "GET", "headers": {"Content-Type": "application/json"}},
                                "photos": ["ann"], "app": "b1", "same": True})
 
+    def test_load_meta_again_after_sign_in_fills_and_clears_the_portraits(self):
+        """TKT-327: without credentials the server lists no portraits. Whatever /meta says last is what the page
+        shows: a face with a portrait after sign-in, the drawn face again when the list is empty."""
+        out = self.js(r"""
+          let answer = { build: 'b1', ui: { photos: [], status_labels: {} } };
+          fetch = async () => ({ ok: true, json: async () => answer });
+          const shows = () => [[...state.PHOTOS], photoOf('Ann')];
+          (async () => {
+            const log = [];
+            await loadMeta(); log.push(shows());
+            answer = { build: 'b1', ui: { photos: ['ann'], status_labels: { backlog: 'Backlog' } } };
+            await loadMeta(); log.push(shows());
+            answer = { build: 'b1', ui: { photos: [], status_labels: {} } };
+            await loadMeta(); log.push(shows());
+            answer = { build: 'b1' };
+            await loadMeta(); log.push(shows());
+            return log;
+          })().then(r => print(JSON.stringify(r)));""", modules=("api", "people"))
+        self.assertEqual(out, [[[], None], [["ann"], "ann"], [[], None], [[], None]])
+
+    def test_the_page_asks_who_it_is_before_it_asks_for_meta(self):
+        """TKT-327: main.js loads /meta only once the session is known (startSession: a 401 leaves for the login
+        page, and signing in loads the board page anew), so the /meta it keeps is never the one for a caller
+        without credentials. The login page never asks for /meta or a portrait."""
+        main = MAIN.read_text()
+        start = main.index("if (!await startSession()) return;")
+        self.assertEqual(main.count("await loadMeta()"), 1)
+        self.assertLess(start, main.index("await loadMeta()"))
+        self.assertNotIn("loadMeta", main[:start].split("(async () => {")[-1])
+        for name in ("login.js",):
+            text = (JS_DIR / name).read_text()
+            self.assertNotIn("/meta", text)
+            self.assertNotIn("faces", text)
+        self.assertNotIn("faces/", (ROOT / "static" / "login.html").read_text())
+
     def test_version_text(self):
         """TKT-67: the release version under the sidebar, the build stamp in its tooltip."""
         out = self.js(r"""print(JSON.stringify([versionText({ server_version: '0.1.0', build: 'abc123' }),
@@ -830,6 +1113,14 @@ class AutoUpdateTests(UiLogicTestCase):
         """TKT-141: the banner shown when the server is gone uses the visible product name."""
         out = self.js(r"""print(JSON.stringify(healthBanner(null)));""")
         self.assertIn("Lesto server is not reachable", out)
+
+    def test_setup_warnings_show_in_the_banner_escaped(self):
+        """TKT-296: health's `warnings` (a public URL without https, ...) are banner lines of their own."""
+        out = self.js(r"""print(JSON.stringify([
+            healthBanner({ warnings: ['LESTO_PUBLIC_URL <b>is not https</b>'], backups: { warnings: [] } }),
+            healthBanner({ backups: { warnings: [] } }), healthBanner({ warnings: [], backups: { warnings: [] } })]));""")
+        self.assertEqual(out[0], "<div><b>⚠ Setup:</b> LESTO_PUBLIC_URL &lt;b&gt;is not https&lt;/b&gt;</div>")
+        self.assertEqual(out[1:], ["", ""])
 
     def test_database_banner_lines(self):
         """TKT-122 (ADR-0010 §6): health's database state shows in the banner, one plain line per problem."""
@@ -1142,7 +1433,7 @@ class HostileTextTests(UiLogicTestCase):
             guide: guideHtml({ steps: guideSteps({ projects: 1, tickets: [], copied: false }), place: 'board', project,
               mcp: { known: false, remote: true, cmds: [{ kind: 'package', line: H }, { kind: 'checkout', line: H }] }, snippet: H, agentTicket: { key: H, created_by: who } }),
             menu: userMenuHtml({ user: { username: H, display_name: H, role: H } }),
-            health: healthBanner({ database: { warnings: [H] }, backups: { warnings: [H] } }),
+            health: healthBanner({ warnings: [H], database: { warnings: [H] }, backups: { warnings: [H] } }),
           }));""")
         for name, html in out.items():
             with self.subTest(sink=name):
@@ -2123,8 +2414,12 @@ class SessionTests(UiLogicTestCase):
         for menu in (out["adminMenu"], out["memberMenu"], out["viewerMenu"]):
             self.assertIn('role="menuitem" id="umPassword"', menu)
             self.assertIn('role="menuitem" id="umSignOut"', menu)
-        self.assertEqual(out["adminMenu"].count('role="menuitem"'), 2, "managing users is TKT-246")
         self.assertIn("<span>bob · Member</span>", out["memberMenu"])
+        # TKT-246: everyone manages their own tokens; users and all tokens are an admin's
+        ids = lambda menu: re.findall(r'role="menuitem" id="(\w+)"', menu)
+        self.assertEqual(ids(out["adminMenu"]), ["umTokens", "umUsers", "umAllTokens", "umPassword", "umSignOut"])
+        self.assertEqual(ids(out["memberMenu"]), ["umTokens", "umPassword", "umSignOut"])
+        self.assertEqual(ids(out["viewerMenu"]), ["umTokens", "umPassword", "umSignOut"])
 
     def test_the_way_to_the_login_page_carries_only_a_project_key(self):
         out = self.js(r"""
@@ -2178,6 +2473,505 @@ class SessionTests(UiLogicTestCase):
         self.assertIn("This board has no login", out["before"])
         self.assertIn("This board has no login", out["none"], "token-free and exposed: the warning stays")
         self.assertEqual(out["after"], "", "signed in: there is a login, so the warning would be false")
+
+
+class AccountsTests(UiLogicTestCase):
+    """TKT-246 (ADR-0017 §7, §8): users and tokens in the web app (js/accounts.js). The server decides everything;
+    these are the page's own rules: what each role is offered, one-time passwords, the last admin, and that a
+    secret is shown once and kept nowhere."""
+    MODULES = ("accounts", "session", "api", "dialog")
+    USERS = r"""
+      const U = (username, role, extra = {}) => ({ username, display_name: '', role, disabled: false, disabled_at: null,
+        must_change_password: false, created_at: '2026-12-01T10:00:00Z', password_changed_at: null, ...extra });
+      const TK = (id, name, extra = {}) => ({ id, name, scope: 'write', user: null, created_by: { principal: 'alice', agent: null },
+        created_at: '2026-12-01T10:00:00Z', expires_at: null, revoked_at: null, last_used_at: null, ...extra });
+      const NOW = Date.parse('2026-12-28T12:00:00Z');
+    """
+    # A stand-in for the page's dialog: every element asked for exists, and remembers what was done to it.
+    DOM = r"""
+      const store = {};
+      const put = (name, value) => Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+      put('sessionStorage', { getItem: k => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); }, removeItem: k => { delete store[k]; } });
+      const fakeDlg = () => {
+        const els = {}, on = {}, d = { open: false, html: [], focused: null, els, on, className: '',
+          set innerHTML(h) { d.html.push(h); for (const k of Object.keys(els)) delete els[k]; },
+          get innerHTML() { return d.html[d.html.length - 1] || ''; },
+          querySelector(sel) {
+            if (!els[sel]) els[sel] = { sel, textContent: '', value: '', checked: true, disabled: false, dataset: {}, focus() { d.focused = sel; } };
+            return els[sel]; },
+          querySelectorAll: () => [],
+          addEventListener(t, f) { (on[t] ||= []).push(f); },
+          removeEventListener(t, f) { on[t] = (on[t] || []).filter(x => x !== f); },
+          showModal() { d.open = true; },
+          close() { d.open = false; (on.close || []).slice().forEach(f => f()); } };
+        return d;
+      };
+      const dlg = fakeDlg();
+      document = { querySelector: sel => (sel === '#dlg' ? dlg : dlg.querySelector(sel)) };
+      put('FormData', class { constructor(form) { this.form = form; } *[Symbol.iterator]() { yield* Object.entries(this.form.fields); } });
+      const tick = () => new Promise(r => Promise.resolve().then(() => Promise.resolve()).then(r));
+      const settle = async () => { for (let i = 0; i < 30; i++) await tick(); };
+    """
+
+    def test_scopes_and_expiry_by_role(self):
+        out = self.js(r"""
+          const day = 86400000, now = Date.parse('2026-12-28T12:00:00.123Z');
+          print(JSON.stringify({
+            scopes: ['viewer', 'member', 'admin', 'owner', null].map(scopeOptions),
+            defaults: ['viewer', 'member', 'admin'].map(defaultScope),
+            expiry: [expiryOptions(false), expiryOptions(true)], dflt: EXPIRY_DEFAULT,
+            at: ['30', '90', '365', 'never', 'bogus'].map(c => expiresAt(c, now)),
+            offered: [false, true].map(admin => expiryOptions(admin).map(c => expiresAt(c, now))
+              .map(at => at === null ? null : (Date.parse(at) - now) / day)),
+            forms: { viewer: tokenFormHtml({ role: 'viewer', admin: false }), member: tokenFormHtml({ role: 'member', admin: false }),
+                     admin: tokenFormHtml({ role: 'admin', admin: true }), service: tokenFormHtml({ role: null, admin: true }),
+                     kept: tokenFormHtml({ role: 'member', admin: false, fields: { name: 'ci <1>', scope: 'admin', expiry: 'never' } }) } }));""")
+        self.assertEqual(out["scopes"], [["read"], ["read", "write"], ["read", "write", "admin"], [], []],
+                         "never above the role; an unknown role is offered nothing")
+        self.assertEqual(out["defaults"], ["read", "write", "write"])
+        self.assertEqual(out["expiry"], [["30", "90", "365"], ["30", "90", "365", "never"]], "'never' is an admin's")
+        self.assertEqual(out["dflt"], "365")
+        self.assertEqual(out["at"], ["2027-01-27T12:00:00Z", "2027-03-28T12:00:00Z", "2027-12-28T12:00:00Z", None,
+                                     "2027-12-28T12:00:00Z"], "whole seconds, as the API's pattern; an unknown choice is the default")
+        # TKT-318: the server refuses a member's or viewer's own token with no expiry or one more than 366 days ahead
+        member, admin = out["offered"]
+        self.assertEqual(len(member), 3)
+        self.assertTrue(all(d is not None and 0 < d <= 366 for d in member), member)
+        self.assertEqual(admin[-1], None, "only an admin is offered a token that never expires")
+        values = lambda html, field: re.findall(r'<option value="(\w+)"', re.search(rf'id="{field}".*?</select>', html, re.S).group(0))
+        chosen = lambda html, field: re.findall(r'<option value="(\w+)" selected', re.search(rf'id="{field}".*?</select>', html, re.S).group(0))
+        forms = out["forms"]
+        self.assertEqual([values(forms[k], "tkScope") for k in ("viewer", "member", "admin", "service")],
+                         [["read"], ["read", "write"], ["read", "write", "admin"], ["read", "write", "admin"]])
+        self.assertEqual([values(forms[k], "tkExpiry")[-1] for k in ("viewer", "member", "admin", "service")],
+                         ["365", "365", "never", "never"])
+        self.assertEqual([chosen(forms[k], "tkExpiry") for k in ("viewer", "admin")], [["365"], ["365"]], "one year by default")
+        hint = '<p class="field-hint" id="tkExpiryHint">A token of a member or viewer lasts at most one year.'
+        self.assertEqual([hint in forms[k] for k in ("viewer", "member", "admin", "service")], [True, True, False, False])
+        self.assertIn('name="expiry" aria-describedby="tkExpiryHint"', forms["member"])
+        self.assertNotIn("tkExpiryHint", forms["admin"])
+        self.assertEqual((chosen(forms["kept"], "tkScope"), chosen(forms["kept"], "tkExpiry")), (["write"], ["365"]),
+                         "a kept draft can't choose what the role isn't offered")
+        self.assertIn('value="ci &lt;1&gt;"', forms["kept"])
+        self.assertIn("Not a username", forms["service"])
+        for html in forms.values():
+            for field in ("tkName", "tkScope", "tkExpiry"):
+                self.assertIn(f'<label for="{field}">', html)
+
+    def test_generated_one_time_password(self):
+        out = self.js(r"""
+          const counter = start => bytes => { for (let i = 0; i < bytes.length; i++) bytes[i] = (start + i) % 256; };
+          const seen = new Set();
+          let seed = 1;
+          const lcg = bytes => { for (let i = 0; i < bytes.length; i++) { seed = (seed * 1103515245 + 12345) >>> 0; bytes[i] = seed >>> 24; } };
+          const many = Array.from({ length: 300 }, () => generatePassword(lcg));
+          many.forEach(p => [...p].forEach(c => seen.add(c)));
+          const fills = [];
+          Object.defineProperty(globalThis, 'crypto', { configurable: true, writable: true,
+            value: { getRandomValues: bytes => { fills.push(bytes.length); bytes.fill(7); return bytes; } } });
+          const real = generatePassword();
+          print(JSON.stringify({ alphabet: OTP_ALPHABET, length: OTP_LENGTH, min: PASSWORD_MIN,
+            fromZero: generatePassword(counter(0)), rejected: generatePassword(counter(200)),
+            lengths: [...new Set(many.map(p => p.length))], distinct: new Set(many).size, seen: [...seen].sort().join(''),
+            real, fills, field: otpFieldHtml(),
+            problems: [passwordFieldProblem(''), passwordFieldProblem('short'), passwordFieldProblem(real)].map(p => p && p.field) }));""")
+        alphabet = out["alphabet"]
+        self.assertEqual(len(alphabet), len(set(alphabet)))
+        self.assertEqual(len(alphabet), 54)
+        self.assertRegex(alphabet, r"^[A-Za-z0-9]+$")
+        for c in "0Oo1IlLi":
+            self.assertNotIn(c, alphabet, "characters that are mistaken for each other")
+        self.assertEqual(out["length"], 16)
+        self.assertGreaterEqual(out["length"], out["min"], "long enough for the server")
+        self.assertEqual(out["fromZero"], alphabet[:16], "byte b is symbol b mod 54")
+        # bytes 216..255 are past the last whole multiple of 54 and are thrown away: 200..215 -> 38..53, then 0..
+        self.assertEqual(out["rejected"], alphabet[38:54], "no modulo bias: the top 40 byte values are not used")
+        self.assertEqual(out["lengths"], [16])
+        self.assertEqual(out["distinct"], 300)
+        self.assertEqual(out["seen"], "".join(sorted(alphabet)), "every symbol comes up")
+        self.assertEqual(out["real"], alphabet[7] * 16, "the page draws from crypto.getRandomValues")
+        self.assertEqual(out["fills"], [32])
+        self.assertEqual(out["problems"], ["password", "password", None])
+        self.assertIn('autocomplete="off"', out["field"])
+        self.assertIn("can’t be switched off", out["field"], "an admin-made password is always one-time")
+        self.assertNotIn("checkbox", out["field"])
+
+    def test_users_list_and_the_last_admin(self):
+        out = self.js(self.USERS + r"""
+          const one = [U('alice', 'admin', { display_name: 'Alice <A>' }), U('bob', 'member', { must_change_password: true }),
+                       U('dora', 'admin', { disabled: true, disabled_at: '2026-12-02T10:00:00Z' }), U('vera', 'viewer')];
+          const two = [U('alice', 'admin'), U('carl', 'admin')];
+          const tokens = [TK(1, 'a', { user: 'bob' }), TK(2, 'b', { user: 'bob' }), TK(3, 'gone', { user: 'bob', revoked_at: '2026-12-02T10:00:00Z' }),
+                          TK(4, 'old', { user: 'vera', expires_at: '2026-12-28T11:59:59Z' }), TK(5, 'svc')];
+          const counts = tokenCounts(tokens, NOW);
+          print(JSON.stringify({ sole: [soleAdmin(one), soleAdmin(two), soleAdmin([]), soleAdmin([U('x', 'member')])], counts,
+            status: one.map(userStatus), hint: SOLE_ADMIN_HINT,
+            one: usersHtml(one, counts, 'alice'), two: usersHtml(two, null, 'alice'),
+            failure: failureText(new ApiFailure("'alice' is the last active admin and can't be disabled; make another user an admin first", 409, 'conflict')),
+            noText: failureText(new Error('')),
+            problems: [{ username: 'ok.name-1', password: 'x'.repeat(12) }, { username: '', password: 'x'.repeat(12) }, { username: '-bad', password: 'x'.repeat(12) },
+                       { username: 'a b', password: 'x'.repeat(12) }, { username: 'ok', password: 'short' }].map(f => userProblem(f)?.field ?? null) }));""")
+        self.assertEqual(out["sole"], ["alice", None, None, None], "a disabled admin doesn't count")
+        self.assertEqual(out["counts"], {"bob": 2}, "live tokens of users only")
+        self.assertEqual(out["status"], ["Active", "Must change password", "Disabled", "Active"])
+        row = lambda html, name: re.search(rf'<li class="acct-row[^"]*" data-user="{name}">.*?</li>', html, re.S).group(0)
+        alice = row(out["one"], "alice")
+        self.assertIn("<b>Alice &lt;A&gt;</b>", alice)
+        self.assertNotIn("<A>", out["one"])
+        self.assertIn('<select data-act="role" aria-label="Role of alice" disabled aria-describedby="sole-alice">', alice)
+        self.assertIn('data-act="disable" disabled aria-describedby="sole-alice">', alice)
+        self.assertIn(f'<p class="field-hint" id="sole-alice">{out["hint"]}</p>', alice, "the reason is on the page, not a dead control")
+        self.assertIn("The only admin.", out["hint"])
+        self.assertNotIn('data-act="reset"', alice, "your own password: Change password in the menu")
+        self.assertNotIn('data-act="signout"', alice)
+        self.assertIn('<span class="wf-tag">You</span>', alice)
+        bob = row(out["one"], "bob")
+        self.assertIn("bob · Member · 2 tokens", bob)
+        self.assertIn("Must change password", bob)
+        for act in ("reset", "signout", "disable"):
+            self.assertIn(f'data-act="{act}"', bob)
+        self.assertNotIn("disabled", bob)
+        self.assertRegex(bob, r'<option value="member" selected>Member</option>')
+        dora = row(out["one"], "dora")
+        self.assertIn('class="acct-row off"', dora)
+        self.assertIn('data-act="enable"', dora)
+        self.assertNotIn('data-act="disable"', dora)
+        self.assertIn("vera · Viewer · 0 tokens", row(out["one"], "vera"))
+        self.assertNotIn("delete", out["one"].lower(), "users are disabled, never deleted")
+        self.assertNotIn("disabled", out["two"], "two admins: either may be changed")
+        self.assertNotIn("token", row(out["two"], "carl"), "no counts when the tokens could not be read")
+        self.assertEqual(out["failure"], "'alice' is the last active admin and can't be disabled; make another user an admin first.",
+                         "the server's own sentence for a 409")
+        self.assertEqual(out["noText"], "The request failed.")
+        self.assertEqual(out["problems"], [None, "username", "username", "username", "password"])
+
+    def test_taking_your_own_admin_role_away_asks_first(self):
+        """Architect's review of TKT-246: an admin who picks a lower role for themselves is asked in their own row;
+        "Keep admin" puts the select back. Other users' roles, and admin -> admin, change at once."""
+        out = self.js(self.USERS + r"""
+          const el = sel => ({ sel, onclick: null, focused: 0, focus() { this.focused++; } });
+          const box = () => { const kids = {}, b = { hidden: true, innerHTML: '', kids, querySelector: sel => (kids[sel] ||= el(sel)) }; return b; };
+          const r = { needs: [ownRoleNeedsConfirm('alice', 'alice', 'member'), ownRoleNeedsConfirm('alice', 'alice', 'viewer'),
+                              ownRoleNeedsConfirm('alice', 'alice', 'admin'), ownRoleNeedsConfirm('bob', 'alice', 'viewer'),
+                              ownRoleNeedsConfirm('bob', undefined, 'viewer')],
+                      html: ownRoleConfirmHtml('member'),
+                      rows: usersHtml([U('alice', 'admin'), U('carl', 'admin')], null, 'alice') };
+          let applied = 0;
+          const a = box(), sa = { value: 'member', focused: 0, focus() { this.focused++; } };
+          askOwnRole(a, sa, 'admin', () => applied++);
+          r.asked = [a.hidden, a.innerHTML.includes('Make yourself member?'), a.kids['[data-own="no"]'].focused, applied];
+          a.kids['[data-own="no"]'].onclick();
+          r.kept = [sa.value, a.hidden, a.innerHTML, sa.focused, applied];
+          const b = box(), sb = { value: 'viewer', focus() {} };
+          askOwnRole(b, sb, 'admin', () => applied++);
+          b.kids['[data-own="yes"]'].onclick();
+          r.changed = [sb.value, b.hidden, applied];
+          print(JSON.stringify(r));""")
+        self.assertEqual(out["needs"], [True, True, False, False, False])
+        self.assertIn("Make yourself member?", out["html"])
+        self.assertIn("only another admin can make you an admin again", out["html"])
+        self.assertLess(out["html"].index('data-own="no"'), out["html"].index('data-own="yes"'), "Keep admin comes first")
+        self.assertEqual(out["rows"].count("data-own-confirm"), 1, "only your own row can ask")
+        self.assertRegex(out["rows"], r'(?s)data-user="alice">.*data-own-confirm role="alert" hidden></div>\s*</li>.*data-user="carl"')
+        self.assertEqual(out["asked"], [False, True, 1, 0], "the question shows, focus on Keep admin, nothing sent yet")
+        self.assertEqual(out["kept"], ["admin", True, "", 1, 0], "declined: the select is back on the old role and nothing was sent")
+        self.assertEqual(out["changed"], ["viewer", True, 1])
+        src = (JS_DIR / "accounts.js").read_text()
+        self.assertIn("if (ownRoleNeedsConfirm(name, me, s.value)) askOwnRole($('[data-own-confirm]', row), s, was, apply); else apply();", src)
+        self.assertNotIn("confirm(", src.replace("confirmed(", ""), "the page's own question, not the browser's")
+
+    def test_token_lists(self):
+        out = self.js(self.USERS + r"""
+          const tokens = [TK(1, 'laptop <1>', { user: 'bob', last_used_at: '2026-12-20T10:00:00Z', expires_at: '2027-01-01T00:00:00Z' }),
+                          TK(2, 'ci', { scope: 'read' }), TK(3, 'gone', { user: 'bob', revoked_at: '2026-12-02T10:00:00Z' }),
+                          TK(4, 'old', { user: 'vera', expires_at: '2026-12-28T12:00:00Z' })];
+          print(JSON.stringify({ live: tokens.map(t => isLive(t, NOW)), mine: tokensHtml(tokens.filter(t => t.user === 'bob'), { now: NOW }),
+            all: tokensHtml(tokens, { owner: true, now: NOW }), none: tokensHtml([], { empty: 'You have no tokens.' }),
+            onlyGone: tokensHtml([tokens[2]], { now: NOW }) }));""")
+        self.assertEqual(out["live"], [True, True, False, False], "expired at this very second is expired")
+        self.assertIn("<b>laptop &lt;1&gt;</b>", out["mine"])
+        self.assertNotIn("<1>", out["mine"])
+        self.assertNotIn("Service token", out["mine"])
+        self.assertNotIn("User bob", out["mine"], "your own list has no owner column")
+        self.assertEqual(out["mine"].count('data-act="revoke"'), 1, "a revoked token can't be revoked again")
+        self.assertIn("Revoked or expired (1)", out["mine"])
+        self.assertIn("Last used", out["mine"])
+        self.assertIn("Expires", out["mine"])
+        self.assertIn('<span class="wf-tag">User bob</span>', out["all"])
+        self.assertIn('<span class="wf-tag">Service token</span>', out["all"])
+        self.assertIn("Never used", out["all"])
+        self.assertIn("Never expires", out["all"])
+        self.assertIn("Revoked or expired (2)", out["all"])
+        self.assertEqual(out["all"].count('data-act="revoke"'), 2)
+        self.assertIn('<p class="acct-empty">You have no tokens.</p>', out["none"])
+        self.assertIn("No tokens yet.", out["onlyGone"])
+        self.assertNotIn("secret", out["all"].lower())
+
+    def test_secret_panel_shows_once_and_clears(self):
+        out = self.js(self.DOM + r"""
+          const SECRET = 'lesto_SECRETSECRETSECRET';
+          const r = {};
+          const holder = { value: SECRET };
+          let done = 0;
+          showSecret({ kind: 'token', title: 'Token <ci> is created', lead: 'Copy it now.' }, holder, () => { done++; });
+          const shown = dlg.querySelector('#secretValue');
+          r.shown = shown.textContent === SECRET; r.html = dlg.innerHTML; r.open = dlg.open; r.focus = dlg.focused;
+          r.inHtml = dlg.html.some(h => h.includes(SECRET)); r.title = document.title === undefined || !String(document.title).includes(SECRET);
+          dlg.close();                                                    // Escape or the backdrop, after the question
+          r.closed = [shown.textContent, holder.value, done, (dlg.on.close || []).length];
+          const again = { value: SECRET };
+          showSecret({ kind: 'password', title: 'bob is added', lead: 'Give it.' }, again, () => { done++; });
+          const pw = dlg.querySelector('#secretValue');
+          r.pwHtml = dlg.innerHTML;
+          dlg.querySelector('#secretForm').onsubmit({ preventDefault() {} });   // Done
+          r.done = [pw.textContent, again.value, done, (dlg.on.close || []).length];
+          // Escape showed the question (dialog.js unhides the box): keep it open, or close for good
+          const third = { value: SECRET };
+          showSecret({ kind: 'token', title: 't', lead: 'l' }, third, () => { done++; });
+          const ask = dlg.querySelector('[data-close-ask]'), v3 = dlg.querySelector('#secretValue');
+          ask.hidden = false; dlg.querySelector('[data-close-keep]').onclick();
+          r.keep = [ask.hidden, dlg.open, v3.textContent === SECRET, dlg.focused];
+          dlg.querySelector('#secretClose').onclick();
+          r.closeAnyway = [dlg.open, v3.textContent, third.value, done];
+          r.stored = JSON.stringify(store);
+          const loose = { value: 'x' }; clearSecret(null, loose); r.loose = loose.value;
+          print(JSON.stringify(r));""")
+        self.assertTrue(out["shown"], "the secret is put in as text")
+        self.assertFalse(out["inHtml"], "and never written as HTML")
+        self.assertTrue(out["open"])
+        self.assertEqual(out["focus"], "#secretCopy", "not Done: a stray Enter must not close the panel")
+        self.assertEqual(out["closed"], ["", "", 0, 0], "closing takes it out of the element and the memory; nothing is drawn after a close")
+        self.assertEqual(out["done"], ["", "", 1, 0], "Done clears, then draws the list")
+        self.assertEqual(out["stored"], "{}", "nothing in storage")
+        self.assertEqual(out["loose"], "")
+        html = out["html"]
+        self.assertEqual(out["keep"], [True, True, True, "#secretCopy"], "Keep it open: the question goes, the secret stays")
+        self.assertEqual(out["closeAnyway"], [False, "", "", 1], "Close without copying: closed and cleared, no list drawn")
+        self.assertIn('<form id="secretForm" data-close-guard>', html)
+        self.assertRegex(html, r'<div class="acct-confirm" data-close-ask role="alert" hidden><p>Close this\? The token is not shown again\.</p>')
+        self.assertLess(html.index("data-close-keep"), html.index('id="secretClose"'), "the safe answer comes first")
+        self.assertIn("Token &lt;ci&gt; is created", html)
+        self.assertIn("<code>LESTO_TOKEN_FILE</code>", html)
+        self.assertIn("umask 077", html)
+        self.assertIn('role="status"', html)
+        self.assertIn("Close this? The one-time password is not shown again.", out["pwHtml"])
+        self.assertNotIn("LESTO_TOKEN_FILE", out["pwHtml"])
+
+    def test_a_guarded_dialog_asks_in_the_page_before_closing(self):
+        """dialog.js: Escape and the backdrop don't close a guarded dialog. They show its own question (QA on
+        TKT-246: never a browser confirm(), which blocks the page) with focus on the safe answer."""
+        out = self.js(DialogWiringTests.FAKE + r"""
+          const d = fakeDialog();
+          const box = { hidden: true }, keep = { focused: 0, focus() { this.focused++; } };
+          d.querySelector = sel => ({ '[data-close-guard]': {}, '[data-close-ask]': box, '[data-close-keep]': keep })[sel] || null;
+          const r = { escapeKept: d.escape(), afterEscape: [box.hidden, keep.focused] };
+          box.hidden = true; d.tap(20, 20); r.afterTap = [d.open, box.hidden, keep.focused];
+          r.may = d.ctl.mayClose(); r.closed = d.closed; r.asked = d.asked;
+          d.type(field('INPUT')); r.typedToo = [d.escape(), d.asked.length];
+          d.close(); r.ownButton = d.closed;                       // the panel's own buttons still close it
+          const e = fakeDialog(); e.querySelector = () => null; e.tap(20, 20); r.plain = [e.closed, e.asked];
+          const g = fakeDialog(); g.querySelector = sel => (sel === '[data-close-guard]' ? {} : null); r.noBox = [g.escape(), g.asked];
+          print(JSON.stringify(r));""", ("dialog",))
+        self.assertEqual((out["escapeKept"], out["afterEscape"]), (True, [False, 1]), "Escape: stays open, the question shows")
+        self.assertEqual(out["afterTap"], [True, False, 2], "the backdrop: the same")
+        self.assertEqual((out["may"], out["closed"], out["asked"]), (False, 0, []), "the browser's confirm is never used")
+        self.assertEqual(out["typedToo"], [True, 0])
+        self.assertEqual(out["ownButton"], 1)
+        self.assertEqual(out["plain"], [1, []], "a dialog without a guard closes as before")
+        self.assertEqual(out["noBox"], [True, []], "a guard without a question box still keeps the dialog open")
+
+    def test_menu_entries_give_focus_back_to_the_account_button(self):
+        """QA on TKT-246: after Escape on a dialog opened from the account menu, focus was on <body>. The menu
+        entry now refocuses the button that opened the menu before the dialog opens, so the browser's own
+        return-focus-on-close lands there. Change password (TKT-245) goes the same way."""
+        src = (JS_DIR / "session.js").read_text()
+        self.assertIn("$('#umPassword', menu).onclick = () => { closeUserMenu(true); passwordDialog(); };", src)
+        self.assertIn("if (item) item.onclick = () => { closeUserMenu(true); open(); };", src)
+        out = self.js(r"""
+          const btn = id => ({ id, attrs: { 'aria-expanded': 'false' }, focused: 0, getAttribute(k) { return this.attrs[k]; },
+                               setAttribute(k, v) { this.attrs[k] = v; }, focus() { this.focused++; } });
+          const side = btn('userBtn'), top = btn('userBtnTop'), menu = { hidden: false };
+          document = { querySelector: sel => ({ '#userBtn': side, '#userBtnTop': top, '#userMenu': menu })[sel] || null };
+          top.attrs['aria-expanded'] = 'true';
+          const r = { closed: closeUserMenu(true), focus: [side.focused, top.focused], hidden: menu.hidden, expanded: top.attrs['aria-expanded'] };
+          r.again = closeUserMenu(true); r.focusAfter = [side.focused, top.focused];
+          print(JSON.stringify(r));""", ("session",))
+        self.assertEqual(out, {"closed": True, "focus": [0, 1], "hidden": True, "expanded": "false", "again": False, "focusAfter": [0, 1]})
+
+    def test_a_form_keeps_its_text_over_a_401_but_never_a_password(self):
+        out = self.js(ApiTests.FAKE + self.DOM + r"""
+          state.me = %(admin)s;
+          const went = [];
+          location = { hash: '#DEMO', replace: url => went.push(url) };
+          const f = { username: 'carol', display_name: 'Carol C', role: 'member', password: 'PASSWORDPASSWORD', secret: 'S3CRET', extra: 'x' };
+          const no = (code, message) => ({ error: { code, message, request_id: 'r' } });
+          const el = () => ({ textContent: '', disabled: false });
+          (async () => {
+            const r = {};
+            r.draft = draftOf('user', f, 1000); r.tokenDraft = draftOf('token', { name: 'ci', scope: 'write', expiry: '90', secret: 'S3CRET' }, 1000);
+            // 401: the page leaves for the login page, the draft waits
+            routes['/api/v1/users'] = [401, no('unauthenticated', 'sign in')];
+            let err = el(), go = el();
+            r.lost = (await submit(draftOf('user', f), () => api('POST', '/users', f), err, go)) === undefined;
+            r.after401 = [went.slice(), err.textContent, store[DRAFT_KEY] !== undefined, JSON.stringify(store).includes('PASSWORD'), JSON.stringify(store).includes('S3CRET')];
+            const now = JSON.parse(store[DRAFT_KEY]).at;
+            r.back = takeDraft(now + 60000); r.once = takeDraft(now + 60000);
+            // someone else signs in, or it is too old, or it is not ours
+            saveDraft(draftOf('user', f, 1000)); state.me = %(member)s; r.other = takeDraft(2000); state.me = %(admin)s;
+            saveDraft(draftOf('user', f, 1000)); r.old = takeDraft(1000 + DRAFT_MAX_AGE_MS + 1); r.oldGone = store[DRAFT_KEY] === undefined;
+            store[DRAFT_KEY] = 'not json'; r.junk = takeDraft(2000);
+            store[DRAFT_KEY] = JSON.stringify({ kind: 'constructor', who: 'alice', at: 1000, fields: {} }); r.badKind = takeDraft(2000);
+            store[DRAFT_KEY] = JSON.stringify({ kind: 'user', who: 'alice', at: 1000, fields: { username: 'eve', password: 'planted', role: 7 } });
+            r.planted = takeDraft(2000);
+            // any other failure: the text is still in the form, so nothing waits; the server's words show
+            state.leaving = false;
+            routes['/api/v1/users'] = [409, no('already_exists', "a user 'carol' already exists")];
+            err = el(); go = el();
+            r.conflict = [await submit(draftOf('user', f), () => api('POST', '/users', f), err, go), err.textContent, go.disabled, store[DRAFT_KEY] === undefined];
+            routes['/api/v1/users'] = [201, { username: 'carol' }];
+            err = el(); go = el();
+            r.made = [await submit(draftOf('user', f), () => api('POST', '/users', f), err, go), err.textContent, go.disabled, store[DRAFT_KEY] === undefined];
+            routes['/api/v1/me/sessions'] = [204, undefined];
+            r.noBody = await submit(null, () => api('DELETE', '/me/sessions'), el(), el());
+            return r;
+          })().then(r => print(JSON.stringify(r)));""" % ME)
+        self.assertEqual(out["draft"], {"kind": "user", "who": "alice", "at": 1000,
+                                        "fields": {"username": "carol", "display_name": "Carol C", "role": "member"}})
+        self.assertEqual(out["tokenDraft"]["fields"], {"name": "ci", "scope": "write", "expiry": "90"})
+        self.assertTrue(out["lost"], "no answer: the caller stops")
+        self.assertEqual(out["after401"], [["/static/login.html#DEMO"], "", True, False, False],
+                         "the draft waits in this tab; no password, no secret")
+        self.assertEqual(out["back"]["fields"], {"username": "carol", "display_name": "Carol C", "role": "member"})
+        self.assertIsNone(out["once"], "read once")
+        self.assertEqual((out["other"], out["old"], out["oldGone"], out["junk"], out["badKind"]), (None, None, True, None, None))
+        self.assertEqual(out["planted"]["fields"], {"username": "eve"}, "only the named text fields come back, whatever is in storage")
+        self.assertEqual(out["conflict"], [None, "A user 'carol' already exists.", False, True])
+        self.assertEqual(out["made"], [{"username": "carol"}, "", True, True])
+        self.assertIsNone(out["noBody"], "a 204 is a success, not a failure")
+
+    def test_creating_a_token_end_to_end(self):
+        """New token: the request, the one-time panel, and back to the list. The secret is in the panel's element
+        only: not in any HTML written, not in storage."""
+        out = self.js(ApiTests.FAKE + self.USERS + self.DOM + r"""
+          state.me = %(member)s;
+          const SECRET = 'lesto_abcDEF123';
+          routes['/api/v1/me/tokens'] = [201, { ...TK(9, 'laptop', { user: 'bob' }), secret: SECRET }];
+          routes['/api/v1/me/tokens?limit=200'] = [200, { items: [TK(9, 'laptop', { user: 'bob' })], next_cursor: null }];
+          (async () => {
+            const r = {};
+            newTokenDialog(false);
+            r.form = dlg.innerHTML; r.focus = dlg.focused;
+            const form = dlg.querySelector('#tokenForm');
+            await form.onsubmit({ preventDefault() {}, target: { fields: { name: '  ', scope: 'write', expiry: '90' } } });
+            r.empty = [dlg.querySelector('#formErr').textContent, calls.length, dlg.focused];
+            const before = Date.now();
+            await form.onsubmit({ preventDefault() {}, target: { fields: { name: ' laptop ', scope: 'write', expiry: '90' } } });
+            const sent = calls[0];
+            r.sent = [sent[0], sent[1], sent[2].name, sent[2].scope, Object.keys(sent[2]).sort()];
+            r.days = Math.round((Date.parse(sent[2].expires_at) - before) / 86400000);
+            r.panel = dlg.innerHTML; r.shown = dlg.querySelector('#secretValue').textContent === SECRET;
+            const value = dlg.querySelector('#secretValue');
+            dlg.querySelector('#secretForm').onsubmit({ preventDefault() {} });
+            await settle();
+            r.cleared = value.textContent; r.list = dlg.innerHTML; r.calls = calls.map(c => [c[0], c[1]]);
+            r.leaks = [dlg.html.some(h => h.includes(SECRET)), JSON.stringify(store).includes(SECRET), Object.keys(store)];
+            // TKT-318: "never" is not a member's choice. A form that submits it anyway sends nothing and says why.
+            calls.length = 0;
+            newTokenDialog(false);
+            await dlg.querySelector('#tokenForm').onsubmit({ preventDefault() {}, target: { fields: { name: 'forever', scope: 'write', expiry: 'never' } } });
+            r.never = [dlg.querySelector('#formErr').textContent, calls.length, dlg.focused];
+            // an admin whose session still says admin but whose role is not (demoted meanwhile): the role decides
+            state.me = { ...%(admin)s, user: { username: 'alice', display_name: '', role: 'member', must_change_password: false } };
+            newTokenDialog(false);
+            r.demotedForm = dlg.innerHTML;
+            await dlg.querySelector('#tokenForm').onsubmit({ preventDefault() {}, target: { fields: { name: 'forever', scope: 'write', expiry: 'never' } } });
+            r.demoted = [dlg.querySelector('#formErr').textContent, calls.length];
+            // an admin's own token may never expire: null goes to POST /me/tokens
+            state.me = %(admin)s;
+            newTokenDialog(false);
+            r.adminForm = dlg.innerHTML;
+            await dlg.querySelector('#tokenForm').onsubmit({ preventDefault() {}, target: { fields: { name: 'mine', scope: 'admin', expiry: 'never' } } });
+            r.adminSent = calls[0]; calls.length = 0;
+            // a viewer is offered read only; an admin's service token goes to POST /tokens
+            state.me = %(admin)s; calls.length = 0;
+            routes['/api/v1/tokens'] = [201, { ...TK(10, 'codex'), secret: SECRET }];
+            newTokenDialog(true);
+            r.service = dlg.innerHTML;
+            await dlg.querySelector('#tokenForm').onsubmit({ preventDefault() {}, target: { fields: { name: 'codex', scope: 'write', expiry: 'never' } } });
+            r.serviceSent = calls[0];
+            dlg.close();
+            return r;
+          })().then(r => print(JSON.stringify(r)));""" % ME)
+        self.assertIn("New token", out["form"])
+        self.assertEqual(out["focus"], "#tkName")
+        self.assertEqual(out["empty"], ["Give the token a name.", 0, "#tkName"])
+        self.assertEqual(out["sent"], ["/api/v1/me/tokens", "POST", "laptop", "write", ["expires_at", "name", "scope"]],
+                         "no actor: the token is the signed-in user's")
+        self.assertEqual(out["days"], 90)
+        self.assertIn("Token laptop is created", out["panel"])
+        self.assertTrue(out["shown"])
+        self.assertEqual(out["cleared"], "")
+        self.assertIn("Token laptop is created.", out["list"])
+        self.assertIn('data-token="9"', out["list"])
+        self.assertIn('id="signOutOthers"', out["list"], "sign out other devices sits with your tokens")
+        self.assertEqual(out["calls"], [["/api/v1/me/tokens", "POST"], ["/api/v1/me/tokens?limit=200", "GET"]])
+        self.assertEqual(out["leaks"], [False, False, []], "never HTML, never storage; the draft is dropped on success")
+        refused = "Choose when the token expires: 30 days, 90 days or 1 year. Only an admin's token can last forever."
+        self.assertEqual(out["never"], [refused, 0, "#tkExpiry"])
+        self.assertEqual(out["demoted"], [refused, 0])
+        self.assertNotIn('<option value="never"', out["demotedForm"])
+        self.assertIn('<option value="never"', out["adminForm"])
+        self.assertEqual(out["adminSent"], ["/api/v1/me/tokens", "POST", {"name": "mine", "scope": "admin", "expires_at": None}])
+        self.assertIn("New service token", out["service"])
+        self.assertEqual(out["serviceSent"], ["/api/v1/tokens", "POST", {"name": "codex", "scope": "write", "expires_at": None}])
+
+    def test_resuming_a_form_after_signing_in_again(self):
+        out = self.js(self.DOM + r"""
+          const r = {};
+          state.me = %(admin)s;
+          saveDraft(draftOf('user', { username: 'carol', display_name: 'Carol <C>', role: 'viewer', password: 'PASSWORDPASSWORD' }));
+          r.user = [resumeAccountDraft(), dlg.innerHTML, dlg.open, dlg.focused, Object.keys(store)];
+          saveDraft(draftOf('service', { name: 'codex', scope: 'read', expiry: 'never' }));
+          r.service = [resumeAccountDraft(), dlg.innerHTML];
+          r.nothing = resumeAccountDraft();
+          saveDraft(draftOf('user', { username: 'carol' })); state.me = { ...state.me, scope: 'write' };   // demoted meanwhile
+          r.demoted = resumeAccountDraft();
+          state.me = %(member)s;
+          saveDraft(draftOf('token', { name: 'laptop', scope: 'write', expiry: '30' }));
+          r.token = [resumeAccountDraft(), dlg.innerHTML];
+          state.me = %(none)s; store[DRAFT_KEY] = '{}'; r.tokenFree = [resumeAccountDraft(), Object.keys(store)];
+          print(JSON.stringify(r));""" % ME)
+        ok, html, is_open, focus, keys = out["user"]
+        self.assertTrue(ok and is_open)
+        self.assertIn('value="carol"', html)
+        self.assertIn('value="Carol &lt;C&gt;"', html)
+        self.assertIn('<option value="viewer" selected>', html)
+        self.assertNotIn("PASSWORDPASSWORD", html)
+        self.assertIn("except the password: generate a new one.", html)
+        self.assertEqual((focus, keys), ("#otp", []), "focus goes to the one field that is empty")
+        self.assertTrue(out["service"][0])
+        self.assertIn("New service token", out["service"][1])
+        self.assertIn('<option value="never" selected>', out["service"][1])
+        self.assertEqual((out["nothing"], out["demoted"]), (False, False))
+        self.assertTrue(out["token"][0])
+        self.assertIn('value="laptop"', out["token"][1])
+        self.assertIn('<option value="30" selected>', out["token"][1])
+        self.assertEqual(out["tokenFree"], [False, ["lesto.accountDraft"]], "without accounts nothing is read or opened")
+
+    def test_secrets_have_no_way_out_of_the_page(self):
+        """Static checks on js/accounts.js: no console, no localStorage, no page title or address; sessionStorage
+        only through the draft helpers, whose fields are named and hold no password."""
+        src = (JS_DIR / "accounts.js").read_text()
+        code = "\n".join(ln for ln in src.splitlines() if not ln.lstrip().startswith(("//", "*", "/**")))
+        for word in ("console.", "localStorage", "document.title", "location.hash", "location.href", "history.", "prefSet", "alertErr"):
+            self.assertNotIn(word, code, word)
+        self.assertEqual(len(re.findall(r"sessionStorage\.", code)), 3, "saveDraft, dropDraft, takeDraft")
+        fields = re.search(r"const DRAFT_FIELDS = (\{.*?\});", src).group(1)
+        self.assertEqual(sorted(set(re.findall(r"'(\w+)'", fields))), ["display_name", "expiry", "name", "role", "scope", "username"])
+        self.assertNotIn("type=\"password\"", src, "a one-time password is read out to someone: it is shown")
+        main = MAIN.read_text()
+        self.assertIn("wireUserMenu({ umTokens: () => myTokensDialog(), umUsers: () => usersDialog(), umAllTokens: () => allTokensDialog() });", main)
+        self.assertIn("resumeAccountDraft();", main)
 
 
 class RoleUiTests(UiLogicTestCase):
@@ -2292,15 +3086,18 @@ class LoginPageTests(UiLogicTestCase):
         out = self.js(r"""
           const f = (status, code, message) => new ApiFailure(message, status, code);
           print(JSON.stringify([signInError(f(401, 'unauthenticated', 'wrong username or password')),
-            signInError(f(429, 'rate_limited', 'too many failed attempts; try again in 30 s')),
+            signInError(f(429, 'rate_limited', 'Too many sign-in attempts. Try again in 30 s.')),
             signInError(f(409, 'conflict', 'this server has no user accounts yet')),
             signInError(f(403, 'origin_not_allowed', 'a login must come from this site')),
             signInError(f(503, 'unavailable', 'too many logins at once; try again')),
             signInError(f(500, '', '')), signInError(new TypeError('Failed to fetch')),
             sentence('already fine.'), sentence(''), sentence(null)]));""")
         self.assertEqual(out[0], "Wrong username or password.")
-        self.assertEqual(out[1], "Too many failed attempts. Too many failed attempts; try again in 30 s.")
+        self.assertEqual(out[1], "Too many sign-in attempts. Try again in 30 s.",
+                         "TKT-260: the server's sentence as it is, once")
+        self.assertEqual(out[1].count("Too many"), 1)
         self.assertIn("lesto user add NAME --admin --local", out[2])
+        self.assertIn("sudo lesto setup --first-admin", out[2], "TKT-335: the command of a service install")
         self.assertIn("not one the server accepts sign-ins from", out[3])
         self.assertEqual(out[4], "Too many logins at once; try again.")
         self.assertEqual(out[5], "Signing in failed (HTTP 500).")

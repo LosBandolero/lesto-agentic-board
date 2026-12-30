@@ -155,11 +155,21 @@ class ScriptShape(unittest.TestCase):
 
     def test_the_smoke_covers_every_step(self):
         guest = GUEST.read_text()
-        for step in ("install", "status", "port", "health", "repair", "uninstall", "purge"):
+        for step in ("install", "status", "port", "health", "admin", "repair", "uninstall", "purge"):
             self.assertRegex(guest, rf'(ok|fail)\s+"?[^\n]*{step}', step)
         self.assertIn("--purge --yes", guest)
         self.assertIn("LESTO_PORT", guest)       # the port comes from the config
         self.assertIn("/api/v1/health", guest)
+
+    def test_the_admin_step_creates_the_first_administrator_as_root_and_checks_the_owner(self):
+        """TKT-257: the password goes in on standard input, is never an argument, and no file in the data dir may
+        end up owned by anyone but the service account."""
+        guest = GUEST.read_text()
+        self.assertIn("setup --first-admin --admin smoke-admin --password-stdin", guest)
+        self.assertIn("printf '%s\\n' \"$pw\" | ", guest)
+        self.assertNotRegex(guest, r"--password[ =][^-s]")
+        self.assertIn('find "$DATA_DIR" ! -user lesto', guest)
+        self.assertIn('check)     phase_check ""; phase_admin ;;', guest)
 
 
 class ScriptRuns(unittest.TestCase):
@@ -302,7 +312,7 @@ for s in $STEPS; do echo "$s=$(result_of debian12 $s)"; done
             r = self.parse(evil, marker)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(marker.exists(), "guest text was executed")
-            self.assertEqual(r.stdout.split(), [f"{s}=SKIP" for s in "install status port health repair uninstall purge".split()])
+            self.assertEqual(r.stdout.split(), [f"{s}=SKIP" for s in "install status port health admin repair uninstall purge".split()])
 
     def test_hostile_step_names_set_no_variable_and_run_nothing(self):
         with tempfile.TemporaryDirectory() as d:
@@ -377,12 +387,12 @@ print_table ubuntu2404; echo "table_rc=$?"
         r, row, calls, log = self.smoke("""
                 unpack) echo unpacked ;;
                 install) echo "some installer noise"; echo "RESULT install PASS exit 0" ;;
-                check) echo "RESULT status PASS"; echo "RESULT port PASS 7801"; echo "RESULT health PASS 200" ;;
+                check) echo "RESULT status PASS"; echo "RESULT port PASS 7801"; echo "RESULT health PASS 200"; echo "RESULT admin PASS" ;;
                 repair) echo "RESULT repair PASS" ;;
                 uninstall) echo "RESULT uninstall PASS" ;;
                 purge) echo "RESULT purge PASS" ;;""")
         self.assertEqual(r.stderr, "")
-        self.assertEqual(row, ["PASS"] * 7, r.stdout)
+        self.assertEqual(row, ["PASS"] * 8, r.stdout)
         self.assertEqual(calls, self.PHASES, "every phase must run once, in order")
         self.assertIn("table_rc=0", r.stdout)
         self.assertIn("RESULT install PASS", log)
@@ -394,7 +404,7 @@ print_table ubuntu2404; echo "table_rc=$?"
                 uninstall) echo "RESULT uninstall PASS" ;;
                 purge) echo "RESULT purge PASS" ;;
                 *) echo "RESULT status PASS" ;;""")
-        self.assertEqual(row, ["FAIL"] + ["SKIP"] * 6, r.stdout)
+        self.assertEqual(row, ["FAIL"] + ["SKIP"] * 7, r.stdout)
         self.assertEqual(calls, ["unpack", "install", "uninstall", "purge"])
         self.assertIn("table_rc=1", r.stdout)
 
@@ -406,7 +416,7 @@ print_table ubuntu2404; echo "table_rc=$?"
                 repair) echo "RESULT repair SKIP" ;;
                 uninstall) echo "RESULT uninstall PASS" ;;
                 purge) echo "RESULT purge PASS" ;;""")
-        self.assertEqual(row, ["PASS", "PASS", "PASS", "FAIL", "SKIP", "PASS", "PASS"], r.stdout)
+        self.assertEqual(row, ["PASS", "PASS", "PASS", "FAIL", "SKIP", "SKIP", "PASS", "PASS"], r.stdout)
         self.assertEqual(calls, self.PHASES)
         self.assertIn("table_rc=1", r.stdout)
 

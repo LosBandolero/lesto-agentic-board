@@ -163,6 +163,9 @@ def http(method, path, body=None):
         if e.code == 401:
             msg = (f"{msg} (set LESTO_TOKEN, or LESTO_TOKEN_FILE to a file that holds it, in the MCP server's "
                    "environment to a valid token)")
+        wait = e.headers.get("Retry-After") if e.code == 429 else None
+        if wait and "try again in" not in msg:  # a rate limit (TKT-111): say how long to wait; never retried here
+            msg = f"{msg} (rate limited; try again in {wait} s)"
         raise ApiError(msg, e.code, code)
     except urllib.error.URLError as e:
         raise RuntimeError(f"Lesto server not reachable at {BASE} ({e.reason}). If it runs on another port or host, "
@@ -258,7 +261,8 @@ TOOLS = [
     {"name": "recent_activity", "description": "Recent status changes, edits and comments (newest first), "
                                               "optionally for one project, one actor, or since a time.",
      "inputSchema": {"type": "object", "properties": {"project": s("Project key"),
-                                                      "actor": s("Only changes by this actor"),
+                                                      "actor": s("Only changes made under this agent name (the `actor` "
+                                                                 "the writer sent), exactly"),
                                                       "since": s("ISO time, e.g. 2026-11-06T08:00:00Z"),
                                                       "limit": {"type": "integer", "default": 30}}}},
     {"name": "watch_events",
@@ -277,7 +281,8 @@ TOOLS = [
                    + ", ".join(EVENT_TYPES)),
          "subject": s("Only events about one thing: a ticket key (TKT-12, includes its comments), a project key "
                       "(TKT), or type:key (release:TKT/v0.2, label:TKT/api, workflow:<id>)"),
-         "actor": s("Only changes made by this agent or token name"),
+         "actor": s("Only changes made by this user or token (the name before \"via\"), or under this "
+                    "agent name"),
          "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50,
                    "description": "Max events per call (1-200)"}}}},
     # TKT-158: thin wrappers over v1 operations for everyday board chores (docs/api-parity.md §4).
@@ -455,11 +460,18 @@ def event_summary(e):
     return f"{t} {key}".strip()
 
 
+def shown_name(by):
+    """Who did something, as text, from a v1 attribution: the server's `display` (TKT-320: the authenticated
+    user or token first, the name the client claimed after "via"; just the claimed name on a board without
+    accounts). A server from before `display` gives the agent, else the principal, as these tools always did."""
+    by = by or {}
+    return by.get("display") or by.get("agent") or by.get("principal")
+
+
 def compact_event(e):
     """An event as an agent needs it: what, about what, by whom, when, in one line; get_ticket for more."""
-    actor = e.get("actor") or {}
     out = {"id": e.get("id"), "type": e.get("type"), "subject": (e.get("subject") or {}).get("key"),
-           "actor": actor.get("agent") or actor.get("principal"), "at": e.get("occurred_at"),
+           "actor": shown_name(e.get("actor")), "at": e.get("occurred_at"),
            "summary": event_summary(e)}
     if (e.get("data") or {}).get("backfilled"):
         out["backfilled"] = True  # history from before the feed existed (E14)
@@ -529,9 +541,8 @@ def list_releases(a):
             cursor = tickets["next_cursor"]
             if not cursor:
                 break
-        by = r.get("created_by") or {}
         out.append({"name": r["name"], "created_at": r["created_at"],
-                    "created_by": by.get("agent") or by.get("principal"), "ticket_count": r["ticket_count"],
+                    "created_by": shown_name(r.get("created_by")), "ticket_count": r["ticket_count"],
                     "tickets": keys})
     return {"releases": out, "more": page["next_cursor"] is not None}
 
@@ -545,8 +556,8 @@ def v1_call(name, a):
     if name == "list_comments":
         page = http("GET", f"/v1/tickets/{path_key(a['key'])}/comments"
                     + q({"limit": a.get("limit"), "cursor": a.get("after")}))
-        return {"comments": [{"id": c["id"], "author": (c.get("author") or {}).get("agent")
-                              or (c.get("author") or {}).get("principal"), "at": c["created_at"], "body": c["body"]}
+        return {"comments": [{"id": c["id"], "author": shown_name(c.get("author")), "at": c["created_at"],
+                              "body": c["body"]}
                              for c in page["items"]],
                 "next_cursor": page["next_cursor"]}
     if name == "list_releases":
