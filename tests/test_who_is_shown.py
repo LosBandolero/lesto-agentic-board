@@ -377,12 +377,14 @@ class WithAccounts(unittest.TestCase):
                          [("alice-the-admin", "bob")])
         payloads = self.srv.sql("SELECT data, actor_principal, actor_agent FROM events WHERE subject_key = ?", (key,))
         self.assertEqual(len(payloads), 2)
+        # read from outside the server, so by the driver: sqlite3 returns the JSON column as text, psycopg decoded
         for data, principal, agent in payloads:
             self.assertEqual((principal, agent), ("bob", "alice-the-admin"))
             text = data if isinstance(data, str) else json.dumps(data)
             self.assertNotIn('"display"', text)
             self.assertNotIn('"service"', text)
-        stored_comment = json.loads(payloads[1][0])["comment"]["author"]
+        stored = payloads[1][0]
+        stored_comment = (json.loads(stored) if isinstance(stored, str) else stored)["comment"]["author"]
         self.assertEqual(stored_comment, {"principal": "bob", "agent": "alice-the-admin"})
         # the exports are documents of the data: the stored pair in v1, the stored claim in the legacy one
         export = self.alice.call("GET", V1 + "/export")

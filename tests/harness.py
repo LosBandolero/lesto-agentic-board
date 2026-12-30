@@ -446,26 +446,40 @@ class Server:
             log.close()
 
     def start(self, timeout=STARTUP_TIMEOUT):
+        """Start and wait until /api/health says ok. "Not ready yet" is: no connection, 200 with ok false, and
+        503. The 503 matters on PostgreSQL with self.token set (TKT-346): that server answers requests while its
+        startup thread still connects and migrates, and until then a presented token can't be checked, so health
+        answers 503 with Retry-After (a presented token is never waved through, ADR-0017 §6). On SQLite the
+        database is ready before the first request is answered, so the window doesn't exist. Any other refusal
+        (401: the token is wrong; 403; 500) can't get better by waiting and fails at once."""
         self.proc = self.spawn()
+        self.last_health = None  # the last answer of the poll, for unhealthy_message
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
             if self.proc.poll() is not None:
                 raise RuntimeError(f"server exited with {self.proc.returncode}:\n{self.log()}")
             try:
-                if self.get("/api/health")["ok"]:
-                    return self
+                status, out = self.last_health = self.request("GET", "/api/health")
             except OSError:
                 pass
+            else:
+                if status >= 400 and status != 503:
+                    raise AssertionError(f"GET /api/health -> {status}: {out}")
+                if status < 400 and out["ok"]:
+                    return self
             time.sleep(0.05)
         raise RuntimeError(self.unhealthy_message(time.monotonic() - t0))
 
     def unhealthy_message(self, waited):
-        """Says how long we waited and whether the process is still running, so an empty log reads as "slow or
-        hung before its first line" rather than as a mystery (TKT-180)."""
+        """Says how long we waited, whether the process is still running and what health last answered, so an
+        empty log reads as "slow or hung before its first line" rather than as a mystery (TKT-180), and a server
+        that kept answering 503 shows its reason (TKT-346)."""
         alive = self.proc is not None and self.proc.poll() is None
         state = f"pid {self.proc.pid} still running" if alive else "process gone"
+        last = getattr(self, "last_health", None)
+        health = "no answer from /api/health" if last is None else f"last /api/health -> {last[0]}: {last[1]}"
         log = self.log()
-        return (f"server did not become healthy after {waited:.1f} s ({state}); "
+        return (f"server did not become healthy after {waited:.1f} s ({state}; {health}); "
                 f"server log {'(empty)' if not log else 'follows'}:\n{log}")
 
     def stop(self, sig=signal.SIGTERM):

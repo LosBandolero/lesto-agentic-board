@@ -173,8 +173,67 @@ class StartTimeout(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 srv.start(timeout=0.5)
         msg = str(cm.exception)
-        self.assertRegex(msg, r"did not become healthy after \d+\.\d s \(pid \d+ still running\)")
+        self.assertRegex(msg, r"did not become healthy after \d+\.\d s \(pid \d+ still running; ")
+        self.assertIn("no answer from /api/health", msg)
         self.assertIn("server log (empty)", msg)
+
+
+# A stand-in for server.py: /api/health answers each status of argv[2:] in turn, then 200 ok. Its body for a
+# 503 is the one a PostgreSQL server gives a request with a token while it still connects (TKT-346).
+FAKE_HEALTH = r"""
+import json, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+todo = [int(a) for a in sys.argv[2:]]
+BODY = {200: {"ok": True}, 503: {"error": "unavailable: the token can't be checked now; try again"},
+        401: {"error": "invalid token"}}
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        status = todo.pop(0) if todo else 200
+        raw = json.dumps(BODY[status]).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(raw)
+    def log_message(self, *a):
+        pass
+HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+"""
+
+
+class StartWhileTheServerCannotCheckTheToken(unittest.TestCase):
+    """TKT-346: on PostgreSQL the server answers while it still connects to the database; a health poll that
+    carries a token (srv.token) then gets 503 "the token can't be checked now". That is "not ready yet", not a
+    failed start: the public CI's postgres (3.10) job failed on it once."""
+
+    def fake(self, *statuses):
+        import subprocess
+        srv = Server(dialect="sqlite")
+        self.addCleanup(srv.cleanup)
+        srv.token = "lesto_x"
+        argv = [sys.executable, "-c", FAKE_HEALTH, str(srv.port), *map(str, statuses)]
+        return srv, mock.patch.object(srv, "spawn", lambda: subprocess.Popen(argv))
+
+    def test_a_503_from_health_is_not_ready_yet(self):
+        srv, patched = self.fake(503, 503)
+        with patched:
+            self.assertIs(srv.start(timeout=20), srv)
+        self.assertEqual(srv.last_health, (200, {"ok": True}))
+
+    def test_a_server_that_stays_503_says_what_health_answered(self):
+        srv, patched = self.fake(*[503] * 1000)
+        with patched:
+            with self.assertRaises(RuntimeError) as cm:
+                srv.start(timeout=1.5)
+        self.assertIn("last /api/health -> 503: {'error': \"unavailable: the token can't be checked now; try again\"}",
+                      str(cm.exception))
+
+    def test_another_refusal_still_fails_at_once(self):
+        srv, patched = self.fake(401)
+        with patched:
+            with self.assertRaisesRegex(AssertionError, r"GET /api/health -> 401: \{'error': 'invalid token'\}"):
+                srv.start(timeout=20)
 
 
 class Tags(unittest.TestCase):

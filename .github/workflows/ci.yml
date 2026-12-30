@@ -65,7 +65,11 @@ jobs:
       matrix:
         python: ["3.10", "3.13"]   # the oldest version the code supports, and the one the wheel is built with
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The limits of test and postgres (TKT-346): at 0.7.0 the suite has 2549 tests and took 20 and 27 minutes in
+    # the two postgres jobs of one run, on equal runners; the old limits (20 here, 30 there) cancelled both
+    # test jobs and left postgres 3 minutes. About twice the slowest run seen, so a slow runner is not a red run
+    # and a hung one still ends. Lower them again when the jobs are split (TKT-347).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,7 +96,7 @@ jobs:
       matrix:
         python: ["3.10", "3.13"]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     services:
       postgres:
         image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
