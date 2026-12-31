@@ -104,6 +104,16 @@ How you restart a checkout depends on how you started it:
 | `bin/start` in a terminal, no service | Ctrl-C in that terminal, then `bin/start` again. **Don't use `bin/restart`:** it stops the server and nothing starts it again |
 | a service from `bin/install-service` | `bin/restart` |
 
+**Stopping takes a moment, and a second Ctrl-C does not hurry it.** On a stop (Ctrl-C, `bin/restart`, the service
+manager) the server finishes its shutdown steps: the last snapshot or export, then the release of the mirror and
+of the PostgreSQL lease. After the first stop request a further Ctrl-C or SIGTERM changes nothing (the
+first shutdown step sets both to ignored), during those steps and while the process exits: the steps are never cut half way, however many signals arrive,
+and the exit status of a finished stop is 0. If the server ever does not exit (a step hangs, for example on a disk that stopped answering), end it with
+`kill -9 <pid>`; a service manager does the same by itself after its stop timeout. That is safe: every change an
+API call had answered is on disk (section 5), a PostgreSQL lease ends with the connection, and the next start
+checks the database as it does after a power cut. Only the shutdown snapshot is missing; the next start takes
+one.
+
 A packaged install (the zip, or pip in a venv of root's) has no `bin/restart`: there it is
 `sudo lesto service restart`. The server's own "already running" messages name the command that fits the install
 they run from.

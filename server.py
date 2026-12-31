@@ -56,6 +56,7 @@ import ipaddress
 import json
 import os
 import re
+import selectors
 import shlex
 import shutil
 import socket
@@ -1641,6 +1642,65 @@ def external_settings_summary():
             f"password from {DB_CONFIG.password_source or 'nowhere (none set)'}")
 
 
+def stop_on_signals(httpd):
+    """SIGTERM (launchd, systemd, bin/restart) and Ctrl-C stop the accept loop, and raise nothing into the code
+    they interrupt (TKT-348): a handler that raises is lost when it lands inside Thread.start(), where Python
+    turns the exception into RuntimeError('release unlocked lock') and socketserver logs it and serves on.
+
+    The handler records the request and does nothing else (TKT-349): two attribute stores, no call, no system
+    call, no lock, no log line. A Python handler runs on top of whatever the main thread is doing, including
+    itself: with a call or a system call in it, a flood of signals nested it until RecursionError, which was then
+    raised into the shutdown steps (seen on Python 3.10 on Linux; nothing but speed keeps the others from it).
+    What wakes the accept loop is the byte Python's own C-level handler writes to the server's pipe
+    (signal.set_wakeup_fd); that handler cannot nest. This Python one still can, in principle: it is too short
+    to do so in practice, and harmless if it does (two attribute stores that give the same result however
+    often and in whatever order they run, and no call). The caller then calls ignore_stop_signals() as the first
+    step of its shutdown; once that step is done, the handler does not run again at all.
+
+    SIGINT only when it is at Python's default, which raises KeyboardInterrupt at an arbitrary statement like
+    the old SIGTERM handler; a SIGINT that is ignored (a background job of a non-interactive shell) stays
+    ignored. Main thread only, as signal.signal is."""
+    import signal
+
+    def handler(signum, frame):
+        if httpd.stop_signal is None:
+            httpd.stop_signal = signum
+            httpd._stop_requested = True
+
+    httpd._wakes_on_signals = True   # before the next line: from then on the pipe is never closed
+    signal.set_wakeup_fd(httpd._wake_w, warn_on_full_buffer=False)
+    signal.signal(signal.SIGTERM, handler)
+    if signal.getsignal(signal.SIGINT) is signal.default_int_handler:
+        signal.signal(signal.SIGINT, handler)
+
+
+def ignore_stop_signals():
+    """The first step of a shutdown (TKT-349): from here on SIGTERM and Ctrl-C are ignored by the kernel, so no
+    handler runs any more. That makes two things true by construction and not by the handler's good behaviour:
+    a second signal cannot interrupt a shutdown step (the snapshot, the export, the lease release), whatever
+    their number; and a signal that arrives while Python exits, when it has put the default actions back for
+    every signal that has a Python handler, does not kill the process: a stop that finished ends with exit
+    status 0, not with a signal death (143 or 130 in a shell) that a script or a monitor reads as a failed stop.
+    A signal that was ignored already stays so. Nothing is lost: the stop was asked for, and the only thing left
+    to do with a second request is what is being done. A step that hangs is ended by the service manager's kill
+    timeout or by `kill -9`, which is safe (docs/operating.md).
+
+    A signal that is caught at the very moment its handler is replaced has no handler to run; Python reports that
+    as an "ignored" OSError ("Signal 15 ignored due to race condition") with a traceback on stderr. That is
+    exactly what is wanted here, so that one report is dropped; every other one goes where it went."""
+    import signal
+    report = sys.unraisablehook
+
+    def quiet(unraisable):
+        error = unraisable.exc_value
+        if not (isinstance(error, OSError) and "ignored due to race condition" in str(error)):
+            report(unraisable)
+
+    sys.unraisablehook = quiet
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, signal.SIG_IGN)
+
+
 def serve_external(httpd, lock):
     """main() from the bind on, for a server database: serve at once, start up in a thread."""
     outcome = {}
@@ -1653,17 +1713,17 @@ def serve_external(httpd, lock):
     threading.Thread(target=external_startup, args=(fatal,), daemon=True, name="lesto-startup").start()
     log(f"{NAME} {__version__} listening at http://{HOST}:{PORT}  (db: {DB_CONFIG}); connecting to the database")
     log(external_settings_summary())
-    import signal
-    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    stop_on_signals(httpd)
     try:
         httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
+        if "code" not in outcome:
+            ignore_stop_signals()   # first: no signal reaches the steps below
         httpd.server_close()
         stop_notifier()
-        if "code" in outcome:
-            time.sleep(FAILURE_BACKOFF)
+        if "code" in outcome:   # a failed start: the back-off ends at once on a stop signal, so they stay on for it
+            httpd.backoff(FAILURE_BACKOFF)
+            ignore_stop_signals()
         else:
             flush_token_uses_now(force=True)  # while the lease is still ours
             if SCHEMA_STATE.serving and EXPORT_INTERVAL:
@@ -3250,9 +3310,87 @@ class BoundedServer(ThreadingHTTPServer):
     request_queue_size = 128
 
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._held = set()   # the connections that hold a slot, so each gives it back exactly once
+        self._held_lock = threading.Lock()
         self.refused = 0
+        # The stop request (TKT-348, TKT-349): a flag, and a pipe that wakes the accept loop. See stop_on_signals.
+        self.stop_signal = None
+        self._stop_requested = False
+        self._stopped = threading.Event()
+        self._wakes_on_signals = False   # stop_on_signals made the pipe Python's wakeup fd: then it is never closed
+        self._wake_r, self._wake_w = os.pipe()
+        os.set_blocking(self._wake_r, False)
+        os.set_blocking(self._wake_w, False)
+        # Last: on a busy port it calls server_close(), which closes the pipe, and raises the OSError main() reads.
+        super().__init__(*args, **kwargs)
+
+    def request_stop(self, signum=None):
+        """Ask the accept loop to return: it reads the flag before every accept and at least every
+        poll_interval. Only two attributes are set; no lock, no log line, no system call, nothing raised. The
+        signal handler (stop_on_signals) does the same without calling this, and there the loop wakes at once,
+        from the byte Python's C-level handler writes to the pipe."""
+        if signum is not None and self.stop_signal is None:
+            self.stop_signal = signum
+        self._stop_requested = True
+
+    def serve_forever(self, poll_interval=0.5):
+        """socketserver's loop, with the stop request read from the flag before every accept. It returns
+        normally; the caller's `finally` does the shutdown steps. The request is never cleared: a server that
+        was asked to stop does not serve again (socketserver's can be restarted; nothing here does that)."""
+        self._stopped.clear()
+        try:
+            with selectors.DefaultSelector() as selector:
+                selector.register(self, selectors.EVENT_READ)
+                selector.register(self._wake_r, selectors.EVENT_READ)
+                while not self._stop_requested:
+                    for key, _ in selector.select(poll_interval):
+                        if self._stop_requested:
+                            break
+                        if key.fileobj is self:
+                            self._handle_request_noblock()
+                        else:   # a signal's byte without a stop request: read it, or the select never waits again
+                            try:
+                                os.read(self._wake_r, 4096)
+                            except OSError:
+                                pass
+                    self.service_actions()
+        finally:
+            self._stopped.set()
+
+    def shutdown(self):
+        """From another thread, as socketserver's: stop the loop and wait until it has returned (and, like
+        socketserver's, for ever if it never ran). Only the flag, which the loop reads every poll_interval."""
+        self._stop_requested = True
+        self._stopped.wait()
+
+    def backoff(self, seconds):
+        """Sleep, but no longer than until a stop signal: the handler raises nothing that would end a sleep."""
+        deadline = time.monotonic() + seconds
+        while self.stop_signal is None and (left := deadline - time.monotonic()) > 0:
+            time.sleep(min(left, 0.2))
+
+    def server_close(self):
+        """Also closes the pipe, unless it is Python's wakeup fd (stop_on_signals; the server process, never a
+        test's in-process server). Then it stays open until the process ends: the C-level signal handler may
+        write to that number in any thread at any moment, and after a close the number can belong to a snapshot
+        or to the database, where a stray byte is corruption and the write succeeds (TKT-348's R1). Nothing in
+        Python writes to the pipe."""
+        super().server_close()
+        if self._wakes_on_signals:
+            return
+        for fd in (self._wake_r, self._wake_w):
+            try:
+                os.close(fd)
+            except OSError:   # closed already: server_close may be called twice
+                pass
+
+    def _release_slot(self, request):
+        with self._held_lock:
+            held = request in self._held
+            self._held.discard(request)
+        if held:
+            self._slots.release()
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
@@ -3267,19 +3405,22 @@ class BoundedServer(ThreadingHTTPServer):
                 pass
             self.shutdown_request(request)
             return
+        with self._held_lock:
+            self._held.add(request)
         try:
             super().process_request(request, client_address)
         except Exception:
-            self._slots.release()   # no thread was started
+            # No thread was started, as far as we can tell. Thread.start() can also fail when the thread runs or
+            # is done (TKT-267, TKT-348): then the slot is already back, or comes back in the thread's `finally`
+            # as well, and giving it back twice raised ValueError in place of the first exception.
+            self._release_slot(request)
             raise
-        # Not BaseException (TKT-267): SIGTERM's KeyboardInterrupt lands inside Thread.start() when the thread is already
-        # running or done; releasing again raised ValueError in its place, socketserver logged that and served on.
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._slots.release()
+            self._release_slot(request)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -4008,13 +4149,11 @@ def main():
     announce_accounts()
     if line := client_setting_line(HOST, PORT):
         log(line)
-    import signal
-    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt))
+    stop_on_signals(httpd)
     try:
         httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
     finally:
+        ignore_stop_signals()   # first: no signal reaches the steps below, and none kills the exit after them
         stop_notifier()  # before the shutdown snapshot, so it holds the last cursor
         flush_token_uses_now(force=True)  # before the shutdown snapshot, so it holds them
         if _dirty.is_set():

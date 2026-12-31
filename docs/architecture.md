@@ -242,9 +242,33 @@ transaction is fsync'd before the API call returns. Engines use `hide_parameters
 **Snapshots** (`make_backup`): `sqlite3.Connection.backup` into `lesto-<YYYYmmdd-HHMMSS>.tmp`
 (local time), switch the copy to `journal_mode=DELETE` so it is one self-contained file, fsync it,
 `os.replace` it to `.db`. Taken at startup, every `LESTO_BACKUP_MINUTES` (10) by `backup_loop` when
-`_dirty` is set, on `POST /api/backups`, and at shutdown (SIGTERM is turned into `KeyboardInterrupt`;
-the `finally` in `main` snapshots if dirty). `backup_loop` and shutdown hold `_write_lock` while they
+`_dirty` is set, on `POST /api/backups`, and at shutdown (the `finally` in `main` snapshots if dirty). `backup_loop` and shutdown hold `_write_lock` while they
 snapshot, mirror and prune, so no write lands half-way and the dirty flag is cleared correctly.
+
+**Stopping** (TKT-348, TKT-349). SIGTERM (launchd, systemd, `bin/restart`) and Ctrl-C do not raise anything
+into the running code. The handler (`stop_on_signals`) records the request and does nothing else: two attribute
+stores, no call, no system call, no lock, no log line, because a Python signal handler runs on top of whatever the
+main thread is doing, itself included. So short a handler does not nest in practice, and it is harmless if it
+does: the two stores give the same result however often they run. What wakes the accept loop is the byte that
+Python's own C-level handler, which cannot nest, writes to the server's pipe (`signal.set_wakeup_fd`). `BoundedServer.serve_forever` is our own copy of
+socketserver's loop; it reads the flag before every accept and returns, and the `finally` in `main` (or
+`serve_external`) runs the shutdown steps: notifier, token-use flush, the snapshot or export, the state file,
+the mirror, the lease, the instance lock. The request is never cleared.
+
+The first of those steps is `ignore_stop_signals`: SIGTERM and SIGINT are set to ignored, so once it is done the
+kernel drops them and no handler runs (until then a further signal runs the handler above, which changes nothing). **The shutdown cannot be interrupted by a second signal**, however many
+arrive, so a snapshot or the lease release is never cut half way; and a signal that arrives while Python exits
+does not kill the process: a stop that finished ends with exit status 0. (After a failed start on a server
+database the signals stay on until the failure back-off is over, so that a stop ends the back-off at once.) If
+a step hangs, the service manager's kill timeout ends it (launchd `ExitTimeOut`, systemd `TimeoutStopSec`), or a
+person runs `kill -9`. That is safe: a killed server loses nothing that an API call had answered (WAL with
+`synchronous=FULL`; on PostgreSQL the lease ends with its connection), and the next start runs the integrity
+check as after a power cut. A step that raises ends the process with its traceback and status 1, as before.
+
+Nothing in Python writes to the pipe, and the server process never closes it: after a close its descriptor
+numbers could belong to a snapshot or the database, where a signal's byte would be corruption. Requests still
+in flight when the process exits are cut, as before; each write is one transaction, so it is there whole or not
+at all.
 
 **Retention** (`prune_backups`): keep the newest `KEEP_RECENT` (24), then the first snapshot per hour
 for 48 h, per day for 30 days, per ISO week for a year. Bounded at about 150 files whatever the

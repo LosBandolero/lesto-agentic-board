@@ -13,6 +13,47 @@ page.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-31
+
+### Fixed
+- **A stop request is no longer lost when it arrives while a connection is being accepted** (TKT-348). The server
+  turned SIGTERM (what `systemctl stop`, launchd and `bin/restart` send) into an exception raised
+  at whichever statement the main thread was at, and Ctrl-C does the same by Python's default. When that was the
+  start of a request's thread, Python replaced it with `RuntimeError: release unlocked lock`, the server logged
+  "Exception occurred during processing of request" (with `ValueError: Semaphore released too many times` since
+  0.6.6's connection cap) and **went on serving**: the service manager had to wait for its kill timeout, and the
+  shutdown steps (the last snapshot or export, the token-use flush, the release of the PostgreSQL lease and of the
+  mirror) did not run. Rare, since a connection has to arrive in the same instant, but in every release since
+  0.1.0 and on every Python version (seen on 3.10, which runs signal handlers at more places; reproduced on 3.10,
+  3.13 and 3.15). Now the handler only records the request, the accept loop is woken, returns and runs the
+  same shutdown steps in the same order; nothing is raised into running code. Two things follow from that: a
+  second SIGTERM or Ctrl-C during the shutdown steps no longer interrupts them half way (they finish; the service
+  manager's kill timeout is the limit, as before), and the wait after a failed PostgreSQL start ends at once on
+  a stop signal. A SIGINT that the server was started with as ignored (a background job of a script) stays
+  ignored.
+
+- **A stop that finished ends with exit status 0, however many signals it got** (TKT-349). The server now ignores
+  SIGTERM and Ctrl-C from the first step of its shutdown on, so no further signal reaches it. Before, a second
+  one that arrived after the shutdown steps, in the last milliseconds while the process exits, killed it: the exit
+  status was a signal death (143 or 130 in a shell) instead of 0, which a script or a monitor that checks the
+  status saw as a failed stop (systemd itself counts such a death as a clean exit). The same happened when a
+  shutdown step failed; that now ends with the step's own error and status 1. No data was at risk either way.
+- **A flood of stop signals cannot break the shutdown** (TKT-349; not in any release: it corrects the fix above).
+  The signal handler wrote the byte that wakes the accept loop itself. Signals that arrived during that write ran
+  the handler again on top of itself; thousands per second nested it until `RecursionError`, which was raised into
+  the shutdown steps (seen on Python 3.10 on Linux: "state.json not updated: RecursionError", exit status 1 or
+  an abort). The handler now only stores the request, which is harmless however often it runs; Python's own
+  low-level handler, which cannot nest, writes the wake-up byte (`signal.set_wakeup_fd`); and once the first
+  shutdown step is done (it sets both signals to ignored) the handler does not run again.
+
+### Upgrading
+- **Stop requests (TKT-348).** Nothing to do: restart the server as for any upgrade. One thing behaves
+  differently: **a second SIGTERM or Ctrl-C during the shutdown no longer interrupts it**. The server finishes its
+  shutdown steps and exits; if it ever hangs there, `kill -9` is safe (the data is on disk, the next start checks
+  the database as after a power cut), and a service manager does that by itself after its stop timeout. If you ever saw a stop or
+  restart of the service take until the kill timeout (30 s in the systemd unit Lesto installs) with "Exception occurred during
+  processing of request" as the last lines of the log, this was the cause.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added
@@ -952,7 +993,8 @@ tag `v0.1.0`.
 - **Installs from before the rename to Baton (2026-11-04, "Ticketing"):** the old `TICKETING_*` settings,
   `data/ticketing.db` and `ticketing-*` snapshots are still accepted.
 
-[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.11...v0.7.0
 [0.6.11]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.10...v0.6.11
 [0.6.10]: https://github.com/LosBandolero/lesto-agentic-board/compare/v0.6.9...v0.6.10

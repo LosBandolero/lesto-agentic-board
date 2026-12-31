@@ -139,7 +139,9 @@ any kind is not tolerated. Report problems privately to the maintainer through t
 - **The public repository** has one CI workflow, `.github/workflows/ci.yml`, and its only trigger is a
   push to `main`. Nothing runs for a branch or a pull request, on a schedule or by hand, so **a pull request gets no
   automatic status**. The workflow runs on Linux: the suite on Python 3.10 and 3.13, each on SQLite and on
-  PostgreSQL 18, the DCO check, the web app's type check and the wheel build. It has a read-only token, no secrets,
+  PostgreSQL 18 (each of those four as 4 parallel parts, to keep a run short), the DCO check, the web app's type
+  check and the wheel build. Its last job, `result`, is the one to read: green only when every other job and every
+  part succeeded. It has a read-only token, no secrets,
   and only `actions/checkout` and `actions/setup-python`, pinned to a commit. `tests/test_github_workflow.py`
   keeps it that way.
 - **The only other workflow, `.github/workflows/publish.yml`, uploads the package** and tests nothing of a pull
@@ -166,6 +168,11 @@ To run the same checks locally:
 - the sign-off: `bin/dco-check` checks your branch's commits that aren't on `main`.
 
 `bin/test --junit-xml PATH` also writes the results as JUnit XML.
+
+`bin/test --part K/N` runs part K of N: every test file is in exactly one part, so the parts 1 to N together are
+the whole suite (CI runs `--part 1/4` to `4/4` side by side). A new test file needs nothing: it lands in one of the
+parts by itself. `tests/timings.txt` holds the seconds per file that keep the parts about equally long. Locally,
+run the whole suite as above.
 
 ## Maintainers: testing a pull request
 

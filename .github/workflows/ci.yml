@@ -14,6 +14,13 @@
 #               lints with the runner image's shellcheck, not skip
 #   postgres    the same suite on a PostgreSQL service container, Python 3.10 and 3.13; no Postgres test may skip
 #   wheel       the steps of ci/wheel: build with hatchling, install the wheel in a fresh venv, start `lesto serve`
+#   result      the one result to read: green only when every job above, each part included, succeeded
+#
+# Parts (TKT-347): test and postgres each run the suite as 4 parallel jobs per Python, `bin/test --part K/4`.
+# tests/run.py gives every test file to exactly one part, balanced by tests/timings.txt, and its --require and
+# Postgres gates are checked by the part that owns the tests in question. The `part` list must be 1..N for the
+# N in the command: a missing number is a quarter of the suite that never runs (tests/test_github_workflow.py).
+# To change N, change the list and the command in both jobs; nothing else depends on it.
 #
 # Only actions/checkout and actions/setup-python are used, both pinned to a full commit sha (the tag is in the
 # comment). No secrets, no other actions; the service image is pinned by digest. To bump one: change the sha
@@ -64,12 +71,12 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.10", "3.13"]   # the oldest version the code supports, and the one the wheel is built with
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
-    # The limits of test and postgres (TKT-346): at 0.7.0 the suite has 2549 tests and took 20 and 27 minutes in
-    # the two postgres jobs of one run, on equal runners; the old limits (20 here, 30 there) cancelled both
-    # test jobs and left postgres 3 minutes. About twice the slowest run seen, so a slow runner is not a red run
-    # and a hung one still ends. Lower them again when the jobs are split (TKT-347).
-    timeout-minutes: 45
+    # The limits of test and postgres (TKT-346, TKT-347): unsplit, at 0.7.0, the suite took 19 to 22 minutes here
+    # and 19 to 26 in postgres, on equal runners. A part is a quarter of that plus the setup: about 6 to 8
+    # minutes. The limit is about three times that, so a slow runner is not a red run and a hung part still ends.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -83,20 +90,23 @@ jobs:
       # shellcheck is part of the ubuntu-24.04 runner image; without it the job stops here, and nothing is installed
       - run: .venv/bin/python -c 'import sys; print(sys.version)' && node --version && shellcheck --version
       # --require: the run fails if no JavaScript shell ran the UI logic tests, or if a shellcheck lint skipped
-      - run: bin/test --require test_ui_logic --require test_shellcheck
+      # and with --part, the part that holds those tests is the one that fails for it (tests/run.py)
+      - run: bin/test --part ${{ matrix.part }}/4 --require test_ui_logic --require test_shellcheck
 
   # The password below is a throwaway for a database that lives as long as the job; it is not a secret.
   # --auth-host=scram-sha-256: the image's initdb would otherwise trust 127.0.0.1, and a test that logs in with
   # a wrong password on purpose would get in. LESTO_TEST_REQUIRE_POSTGRES=1: tests/run.py fails unless the
-  # Postgres tests ran and none was skipped, so the job can't go green on SQLite by mistake.
+  # Postgres tests ran and none was skipped, so the job can't go green on SQLite by mistake. Every part is a job
+# of its own, so each has its own service container and database.
   postgres:
     if: github.repository == 'LosBandolero/lesto-agentic-board'
     strategy:
       fail-fast: false
       matrix:
         python: ["3.10", "3.13"]
+        part: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 25
     services:
       postgres:
         image: postgres:18.6@sha256:e3d24f6906d0760bf4da0dae872415391ededefad23fd471c47dc53b0ddf3c42
@@ -126,7 +136,7 @@ jobs:
           cache-dependency-path: requirements/*.lock
       - run: bin/setup --postgres --python "$(command -v python)"
       - run: .venv/bin/python -c 'import psycopg, sys; print(sys.version, "psycopg", psycopg.__version__)' && node --version
-      - run: bin/test --require test_ui_logic
+      - run: bin/test --part ${{ matrix.part }}/4 --require test_ui_logic
 
   wheel:
     if: github.repository == 'LosBandolero/lesto-agentic-board'
@@ -150,3 +160,26 @@ jobs:
           ls -l dist
       # --require: the run fails if the wheel install test skips
       - run: LESTO_TEST_BUILD_PYTHON="$PWD/.build-venv/bin/python" bin/test -k test_packaging --require WheelInstall
+
+  # The one result of the run. It waits for every other job and runs whatever became of them (always()); it
+  # fails unless each of them, with all its matrix jobs, ended as `success`: a failed, cancelled, timed-out or
+  # skipped part is a red result here. In the private repository the guard skips it like the rest.
+  result:
+    if: always() && github.repository == 'LosBandolero/lesto-agentic-board'
+    needs: [dco, typecheck, test, postgres, wheel]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          DCO: ${{ needs.dco.result }}
+          TYPECHECK: ${{ needs.typecheck.result }}
+          TEST: ${{ needs.test.result }}
+          POSTGRES: ${{ needs.postgres.result }}
+          WHEEL: ${{ needs.wheel.result }}
+        run: |
+          bad=0
+          for r in "dco=$DCO" "typecheck=$TYPECHECK" "test=$TEST" "postgres=$POSTGRES" "wheel=$WHEEL"; do
+            echo "$r"
+            case "$r" in *=success) ;; *) bad=1 ;; esac
+          done
+          exit "$bad"

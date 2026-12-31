@@ -2183,10 +2183,13 @@ class AccountsToken(InstallerCase):
         found, rows = exists()
         self.assertFalse(found, rows)
         self.assertEqual({r["name"]: r["state"] for r in rows}["old-admin"], "revoked")
-        soon = (datetime.now(timezone.utc) + timedelta(seconds=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        token("create", "short-lived", "--scope", "admin", "--expires", soon)
-        self.assertTrue(exists()[0])                             # live until its time comes
-        time.sleep(3.2)
+        # Its time comes by the database, not by the clock (TKT-349): with an expiry 2 s ahead and a sleep, a slow
+        # machine took longer than that to create and list it, and "live until its time comes" failed.
+        later = (datetime.now(timezone.utc) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        token("create", "short-lived", "--scope", "admin", "--expires", later)
+        found, rows = exists()
+        self.assertTrue(found, rows)                             # live until its time comes
+        srv.sql("UPDATE tokens SET expires_at = ? WHERE name = ?", ("2020-01-01T00:00:00Z", "short-lived"))
         found, rows = exists()
         self.assertFalse(found, rows)                            # QA: the table said "live" for it
         self.assertEqual({r["name"]: r["state"] for r in rows}["short-lived"], "expired")

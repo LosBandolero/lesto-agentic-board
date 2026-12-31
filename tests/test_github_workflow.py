@@ -9,6 +9,10 @@ ci.yml:
 - every action is actions/checkout or actions/setup-python at a full commit sha, every image has a digest
 - every job has the repository guard, so the copy of this file in the private repository never starts a runner
 - the jobs are the ones ADR-0018 names and they can't pass by skipping
+- test and postgres run the suite in parts (TKT-347): the matrix is exactly the two Pythons times the parts 1..N
+  of the one `bin/test --part ${{ matrix.part }}/N` step, with no exclusion and no condition on a step, so no
+  part of the suite is left out; every part has the --require texts and the PostgreSQL settings of its job
+- the last job, result, needs every other job and fails unless each ended as success: pinned line by line
 
 publish.yml, which uploads the package to PyPI and so is pinned harder:
 - the only triggers are a published GitHub release and a manual run; a release starts the PyPI job only, a manual
@@ -39,7 +43,27 @@ TEXT = FILE.read_text(encoding="utf-8")
 PUBLIC_REPO = "LosBandolero/lesto-agentic-board"   # the only repository the jobs may run in
 PRIVATE_REPO = "LosBandolero/lesto"                # Foreman is the CI here (ADR-0014): no job may run
 GUARD = f"    if: github.repository == '{PUBLIC_REPO}'"
-JOBS = ("dco", "typecheck", "test", "postgres", "wheel")
+JOBS = ("dco", "typecheck", "test", "postgres", "wheel", "result")
+CHECKED = JOBS[:-1]                                # the jobs that do the work; result reads how they ended
+# result runs whatever became of the others (always()), but still only in the public repository
+RESULT_GUARD = f"    if: always() && github.repository == '{PUBLIC_REPO}'"
+RESULT_JOB = ["  result:",
+              RESULT_GUARD,
+              f"    needs: [{', '.join(CHECKED)}]",
+              "    runs-on: ubuntu-24.04",
+              "    timeout-minutes: 5",
+              "    steps:",
+              "      - env:",
+              *("          %s: ${{ needs.%s.result }}" % (job.upper(), job) for job in CHECKED),
+              "        run: |",
+              "          bad=0",
+              "          for r in %s; do" % " ".join('"%s=$%s"' % (job, job.upper()) for job in CHECKED),
+              '            echo "$r"',
+              '            case "$r" in *=success) ;; *) bad=1 ;; esac',
+              "          done",
+              '          exit "$bad"']
+PART_JOBS = ("test", "postgres")                   # the jobs that run the suite as parts (TKT-347)
+PART_RUN = re.compile(r" {6}- run: bin/test --part \$\{\{ matrix\.part \}\}/([1-9]\d*) --require \S")
 TOP_KEYS = ("name", "on", "permissions", "concurrency", "env", "jobs")
 CI_ACTIONS = ("actions/checkout", "actions/setup-python")
 # Words that have no business in this file, in any position: other triggers, secrets, and ways to hide a failure.
@@ -51,10 +75,10 @@ MUST_RUN = {
     "dco": ("fetch-depth: 0", "- run: ci/dco"),
     "typecheck": ("- run: bin/typecheck",),
     "test": ('python: ["3.10", "3.13"]', "bin/setup --python", "&& shellcheck --version",
-             "- run: bin/test --require test_ui_logic --require test_shellcheck"),
+             "- run: bin/test --part ${{ matrix.part }}/4 --require test_ui_logic --require test_shellcheck"),
     "postgres": ('python: ["3.10", "3.13"]', "bin/setup --postgres --python", 'LESTO_TEST_REQUIRE_POSTGRES: "1"',
                  "LESTO_TEST_DATABASE_URL: postgresql://", "@127.0.0.1:5432/lesto_test",
-                 "- run: bin/test --require test_ui_logic"),
+                 "- run: bin/test --part ${{ matrix.part }}/4 --require test_ui_logic"),
     "wheel": ("requirements/build.lock", "-m hatchling build -d dist", "bin/test -k test_packaging",
               "--require WheelInstall"),
 }
@@ -107,11 +131,15 @@ class Rules:
     forbidden = FORBIDDEN
     must_run = MUST_RUN
     actions = {None: CI_ACTIONS}    # job -> the actions it may use; None is every job not named
-    guards = {}                     # job -> its exact `if:` line, when it is more than the repository guard
+    guards = {"result": RESULT_GUARD}   # job -> its exact `if:` line, when it is more than the repository guard
     permissions = {}                # job -> its exact `permissions:` lines; a job not named may have none
     counts = {}                     # text -> how often it is in the file, comments apart
     order = {}                      # job -> texts that must be in its body in this order
-    exact = {}                      # job -> its exact lines, comments apart
+    exact = {"result": RESULT_JOB}  # job -> its exact lines, comments apart
+    parts = PART_JOBS               # the jobs that run the suite as the parts 1..N of a matrix
+    # job -> its exact timeout in minutes (TKT-349). A part takes 6 to 9 minutes; the limit is about three times
+    # that, so a hung part ends long before GitHub's own 6 hours. Changing one is a decision: change it here too.
+    timeouts = {"test": 20, "postgres": 25}
 
 
 CI = Rules()
@@ -174,6 +202,8 @@ def problems(text, rules=CI):
             found.append(f"job {name}: does not run on ubuntu-24.04")
         if not any(re.fullmatch(r" {4}timeout-minutes: \d+", ln) for ln in job_keys):
             found.append(f"job {name}: no timeout")
+        if name in rules.timeouts and f"    timeout-minutes: {rules.timeouts[name]}" not in job_keys:
+            found.append(f"job {name}: its timeout is not {rules.timeouts[name]} minutes")
         if not any(ln.startswith("    steps:") for ln in job_keys):
             found.append(f"job {name}: no steps")
         joined = "\n".join(body)
@@ -189,6 +219,29 @@ def problems(text, rules=CI):
             found.append(f"job {name}: its steps are not in the order {rules.order[name]}")
         if name in rules.exact and body != rules.exact[name]:
             found.append(f"job {name}: is not line for line the pinned job")
+    for name in rules.parts:
+        found += part_problems(name, jobs.get(name, []))
+    return found
+
+
+def part_problems(name, body):
+    """What is wrong with a job that runs the suite as parts: it must run `bin/test --part ${{ matrix.part }}/N`
+    once, on a matrix of exactly the two Pythons times the parts 1..N, and nothing may take a part out again."""
+    tests = [ln for ln in body if "bin/test" in ln]
+    as_part = PART_RUN.match(tests[0]) if len(tests) == 1 else None
+    if not as_part:
+        return [f"job {name}: does not run bin/test exactly once, as `--part ${{{{ matrix.part }}}}/N --require ...`"]
+    found = []
+    n = int(as_part.group(1))
+    strategy = ["    strategy:", "      fail-fast: false", "      matrix:", '        python: ["3.10", "3.13"]',
+                f"        part: [{', '.join(str(k) for k in range(1, n + 1))}]"]
+    if sub_block(body, "strategy") != strategy:
+        found.append(f"job {name}: its matrix is not exactly Python 3.10 and 3.13 times the parts 1..{n}, "
+                     "with fail-fast: false")
+    if "\n".join(body).count("matrix.part") != 1:
+        found.append(f"job {name}: matrix.part is used outside the bin/test step")
+    if any(re.match(r"^ {5,}(- )?if:", ln) for ln in body):
+        found.append(f"job {name}: a step has a condition, so a part could skip its tests")
     return found
 
 
@@ -247,6 +300,8 @@ class PublishRules(Rules):
     counts = {"id-token": 2, "environment:": 2, "needs:": 2, "repository-url": 1, "workflow_dispatch": 2,
               "github.event_name": 2, "${{": 1, "pypa/gh-action-pypi-publish@": 2}
     # the files are checked and tried before they are handed over, and the hand-over is the last step
+    parts = ()
+    timeouts = {}
     order = {"build": ("uses: actions/checkout@", "-m hatchling build -d dist", "bin/test -k test_packaging",
                        "- run: ci/publish-check", "- run: ci/publish-smoke", "uses: actions/upload-artifact@")}
     exact = {"publish-pypi": publish_job("publish-pypi", "release", "pypi"),
@@ -269,7 +324,9 @@ class Workflow(unittest.TestCase):
 
     def test_the_guard_names_the_public_repository_and_cannot_match_the_private_one(self):
         self.assertNotEqual(PUBLIC_REPO, PRIVATE_REPO)
-        self.assertEqual(TEXT.count(GUARD + "\n"), len(JOBS))
+        self.assertEqual(TEXT.count(GUARD + "\n"), len(CHECKED))
+        self.assertEqual(TEXT.count(RESULT_GUARD + "\n"), 1)
+        self.assertEqual("\n".join(code_lines(TEXT)).count("github.repository"), len(JOBS))
         # an exact comparison, not contains() or startsWith(), which the private name would also satisfy
         self.assertNotRegex(TEXT, r"contains\(|startsWith\(|endsWith\(|\|\|")
         self.assertNotRegex(TEXT, rf"'{re.escape(PRIVATE_REPO)}'")
@@ -344,7 +401,7 @@ class Mutations(unittest.TestCase):
                 self.breach(checkout, bad, "not an allowed action (actions/checkout, actions/setup-python)")
 
     def test_a_missing_or_changed_guard_is_found_on_every_job(self):
-        for n in range(1, len(JOBS) + 1):
+        for n in range(1, len(CHECKED) + 1):
             for worse in ("", f"    if: github.repository == '{PRIVATE_REPO}'\n", "    if: always()\n",
                           f"    if: github.repository == '{PUBLIC_REPO}' || true\n",
                           f"    if: github.repository != '{PUBLIC_REPO}'\n",
@@ -374,8 +431,8 @@ class Mutations(unittest.TestCase):
         self.breach("    runs-on: ubuntu-24.04\n", "    runs-on: macos-latest\n", "does not run on ubuntu-24.04")
         self.breach("    timeout-minutes: 5\n", "", "job dco: no timeout")
         self.breach("@sha256:", ":", "an image without a version and digest")
-        self.breach(" --require test_ui_logic --require test_shellcheck\n", "\n",
-                    "job test: '- run: bin/test --require test_ui_logic --require test_shellcheck' is gone")
+        self.breach(" --require test_ui_logic --require test_shellcheck\n", "\n", "job test: '- run: bin/test --part "
+                    "${{ matrix.part }}/4 --require test_ui_logic --require test_shellcheck' is gone")
         self.breach(" --require test_shellcheck\n", "\n", "job test:")   # TKT-278: the lints may not skip
         self.breach(" && shellcheck --version\n", "\n", "job test: '&& shellcheck --version' is gone")
         self.breach('      LESTO_TEST_REQUIRE_POSTGRES: "1"\n', "", "job postgres:")
@@ -384,6 +441,110 @@ class Mutations(unittest.TestCase):
 
     def test_a_trigger_in_a_comment_is_not_a_breach(self):
         self.assertEqual(problems(TEXT + "# no pull_request, no schedule, no secrets\n"), [])
+
+    def nth(self, old, new, n):
+        """TEXT with the n-th `old` replaced (1 is the test job's, 2 the postgres job's)."""
+        self.assertEqual(TEXT.count(old), 2, old)
+        return TEXT.replace(old, "<<here>>", n).replace("<<here>>", old, n - 1).replace("<<here>>", new)
+
+    def test_the_timeout_of_a_part_job_is_pinned(self):
+        """TKT-349: the limit is what ends a hung part; 360 (GitHub's default) or 2 would pass "has a timeout"."""
+        for job, minutes in (("test", 20), ("postgres", 25)):
+            line = f"    timeout-minutes: {minutes}\n"
+            self.assertEqual(TEXT.count(line), 1, line)
+            for worse in ("    timeout-minutes: 360\n", "    timeout-minutes: 2\n", f"    timeout-minutes: {minutes}0\n"):
+                with self.subTest(job=job, worse=worse):
+                    self.assertIn(f"job {job}: its timeout is not {minutes} minutes",
+                                  problems(TEXT.replace(line, worse)))
+
+    def test_a_missing_part_is_found_in_both_jobs(self):
+        """TKT-347: a part that no job runs is a share of the suite that is never tested, on a green run."""
+        parts, strategy = "        part: [1, 2, 3, 4]\n", "    strategy:\n      fail-fast: false\n"
+        for n, job in enumerate(PART_JOBS, 1):
+            for worse in ("        part: [1, 2, 3]\n", "        part: [2, 3, 4]\n", "        part: [1, 2, 4, 4]\n",
+                          "        part: [1, 2, 3, 4, 5]\n", "        part: [0, 1, 2, 3]\n", "        part: [1]\n", "",
+                          parts + "        exclude:\n          - part: 2\n",
+                          parts + "        include:\n          - part: 4\n            python: '3.9'\n"):
+                with self.subTest(job=job, worse=worse):
+                    self.assertIn(f"job {job}: its matrix is not exactly Python 3.10 and 3.13 times the parts 1..4, "
+                                  "with fail-fast: false", problems(self.nth(parts, worse, n)))
+            with self.subTest(job=job, worse="fail-fast"):
+                for worse in ("    strategy:\n", "    strategy:\n      fail-fast: true\n",
+                              strategy + "      max-parallel: 1\n"):
+                    found = problems(self.nth(strategy, worse, n))
+                    self.assertTrue(any(p.startswith(f"job {job}: its matrix is not exactly") for p in found), found)
+
+    def test_a_part_count_that_differs_from_the_parts_is_found(self):
+        for n, job in enumerate(PART_JOBS, 1):
+            for old, new in (("/4 --require", "/5 --require"), ("/4 --require", "/3 --require"),
+                             ("/4 --require", "/8 --require")):
+                with self.subTest(job=job, new=new):
+                    found = problems(self.nth("--part ${{ matrix.part }}" + old, "--part ${{ matrix.part }}" + new, n))
+                    self.assertTrue(any(p.startswith(f"job {job}: its matrix is not exactly") for p in found), found)
+
+    def test_a_job_that_does_not_run_its_part_is_found(self):
+        run = "bin/test --part ${{ matrix.part }}/4 --require"
+        expect = "does not run bin/test exactly once, as `--part ${{ matrix.part }}/N --require ...`"
+        for n, job in enumerate(PART_JOBS, 1):
+            for worse in ("bin/test --require", "bin/test --part 1/4 --require", "bin/test --part ${{ matrix.part }}/0 "
+                          "--require", "bin/test --part ${{ matrix.python }}/4 --require", "bin/test -k x --part "
+                          "${{ matrix.part }}/4 --require", "bin/test --part ${{ matrix.part }}/4",
+                          "true # " + run, "bin/test --version\n      - run: " + run):
+                with self.subTest(job=job, worse=worse):
+                    self.assertIn(f"job {job}: {expect}", problems(self.nth(run, worse, n)))
+        for n, job in enumerate(PART_JOBS, 1):
+            with self.subTest(job=job, worse="a condition"):
+                found = problems(self.nth("      - run: " + run, "      - if: matrix.part == 1\n        run: " + run, n))
+                self.assertTrue([p for p in found if p.startswith(f"job {job}:")], found)
+                step = "      - run: " + run
+                line = TEXT[TEXT.index(step):].split("\n", 1)[0] if n == 1 else TEXT[TEXT.rindex(step):].split("\n", 1)[0]
+                found = problems(TEXT.replace(line + "\n", line + "\n        if: matrix.part != 2\n"))
+                self.assertIn(f"job {job}: a step has a condition, so a part could skip its tests", found)
+
+    def test_every_part_has_what_its_job_requires(self):
+        """A part is the job's one bin/test step with the job's env, so each part has the --require texts and
+        each postgres part the database settings; there is no other place a part could get them from."""
+        jobs = blocks(blocks(code_lines(TEXT), 0)["jobs"][1:], 2)
+        for job, needed in (("test", "--require test_ui_logic --require test_shellcheck"),
+                            ("postgres", "--require test_ui_logic")):
+            (line,) = [ln for ln in jobs[job] if "bin/test" in ln]
+            self.assertEqual(line, "      - run: bin/test --part ${{ matrix.part }}/4 " + needed)
+        env = sub_block(jobs["postgres"], "env")
+        self.assertEqual(env, ["    env:", "      LESTO_TEST_DATABASE_URL: postgresql://lesto:ci-throwaway@127.0.0.1:"
+                               "5432/lesto_test", '      LESTO_TEST_REQUIRE_POSTGRES: "1"'])
+        self.assertTrue(sub_block(jobs["postgres"], "services"))        # per job, so one container per part
+        self.assertEqual(sub_block(jobs["test"], "services"), [])
+        self.assertEqual(TEXT.count("${{ matrix.part }}"), len(PART_JOBS))
+
+    def test_a_weaker_result_job_is_found(self):
+        """TKT-347: result is the one thing the owner reads, so each way to make it greener than the run is found."""
+        pinned = "job result: is not line for line the pinned job"
+        for old, new in (("    needs: [dco, typecheck, test, postgres, wheel]\n", "    needs: [dco, typecheck, test, wheel]\n"),
+                         ("    needs: [dco, typecheck, test, postgres, wheel]\n", ""),
+                         ("          POSTGRES: ${{ needs.postgres.result }}\n", "          POSTGRES: success\n"),
+                         ("          TEST: ${{ needs.test.result }}\n", "          TEST: ${{ needs.dco.result }}\n"),
+                         (' "test=$TEST"', ""),
+                         ("*=success) ;; *) bad=1 ;;", "*=success) ;; *=skipped) ;; *) bad=1 ;;"),
+                         ("*=success) ;; *) bad=1 ;;", "*) ;;"),
+                         ('          exit "$bad"\n', "          exit 0\n"),
+                         ('          exit "$bad"\n', ""),
+                         ("    timeout-minutes: 5\n    steps:\n      - env:", "    timeout-minutes: 5\n    steps:\n"
+                          "      - if: failure()\n        env:")):
+            with self.subTest(old=old, new=new):
+                at = TEXT.index("\n  result:\n")
+                self.assertIn(old, TEXT[at:])
+                self.assertIn(pinned, problems(TEXT[:at] + TEXT[at:].replace(old, new, 1)))
+        guard = "job result: its `if:` is not exactly the repository guard"
+        for worse in ("", f"{GUARD}\n", "    if: always()\n", f"    if: always() && github.repository == '{PRIVATE_REPO}'\n",
+                      f"    if: success() && github.repository == '{PUBLIC_REPO}'\n",
+                      f"    if: ${{{{ !cancelled() }}}} && github.repository == '{PUBLIC_REPO}'\n"):
+            with self.subTest(worse=worse):
+                self.assertIn(guard, problems(TEXT.replace(RESULT_GUARD + "\n", worse)))
+        # without always() the job would be skipped when a part fails, and a skipped job is not a red one
+        self.assertIn("always()", RESULT_GUARD)
+        # a job added later must be added to what result waits for: the list is built from JOBS
+        self.assertEqual(RESULT_JOB[2], "    needs: [dco, typecheck, test, postgres, wheel]")
+        self.assertEqual(JOBS[-1], "result")
 
 
 class Publish(unittest.TestCase):
